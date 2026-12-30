@@ -1,35 +1,131 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="container-fluid">
-  <h5 class="mb-3">Stock Ledger (recent)</h5>
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h5 class="mb-0">Stock Ledger</h5>
+      <small class="text-muted">Recent inventory movements (showing up to {{ filters.limit if filters else 200 }})</small>
+    </div>
+    <div class="d-flex gap-2">
+      {% if endpoint_exists('receive') %}
+        <a href="{{ url_for('receive') }}" class="btn btn-sm btn-outline-success">+ Receive</a>
+      {% endif %}
+      {% if endpoint_exists('issue') %}
+        <a href="{{ url_for('issue') }}" class="btn btn-sm btn-outline-dark">+ Issue</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Filters -->
+  <form method="get" action="{{ url_for('ledger') }}" class="card p-3 mb-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-md-4">
+        <label for="ledger_q" class="form-label small mb-1">Search</label>
+        <input id="ledger_q" type="text" name="q" value="{{ filters.q if filters else '' }}"
+               class="form-control form-control-sm" placeholder="SKU, item name, ref, batch, user...">
+      </div>
+
+      <div class="col-6 col-md-2">
+        <label for="ledger_type" class="form-label small mb-1">Type</label>
+        <select id="ledger_type" name="type" class="form-select form-select-sm">
+          <option value="">All types</option>
+          {% for t in txn_types or [] %}
+            <option value="{{ t }}" {% if filters and filters.type == t %}selected{% endif %}>{{ t }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3">
+        <label for="ledger_location" class="form-label small mb-1">Location</label>
+        <select id="ledger_location" name="location_id" class="form-select form-select-sm">
+          <option value="">All locations</option>
+          {% for loc in locations or [] %}
+            <option value="{{ loc.id }}" {% if filters and filters.location_id == loc.id %}selected{% endif %}>{{ loc.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-6 col-md-1">
+        <label for="ledger_limit" class="form-label small mb-1">Rows</label>
+        <select id="ledger_limit" name="limit" class="form-select form-select-sm">
+          {% for lim in [100, 200, 500, 1000] %}
+            <option value="{{ lim }}" {% if filters and filters.limit == lim %}selected{% endif %}>{{ lim }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-6 col-md-2 d-flex gap-1">
+        <button type="submit" class="btn btn-sm btn-primary flex-grow-1">Filter</button>
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">Reset</a>
+      </div>
+    </div>
+  </form>
 
   <div class="card">
     <div class="table-responsive">
-      <table class="table table-sm mb-0">
+      <table class="table table-sm table-hover align-middle mb-0">
         <thead class="table-light">
           <tr>
-            <th>Date</th>
+            <th>Date (UTC)</th>
             <th>Type</th>
-            <th>SKU</th>
+            <th>SKU / Item</th>
             <th>Location</th>
+            <th>Batch</th>
             <th class="text-end">Qty</th>
             <th>Ref</th>
             <th>User</th>
           </tr>
         </thead>
         <tbody>
-          {% for r in rows %}
+          {% for r in rows or [] %}
             <tr>
-              <td>{{ r.created_at }}</td>
-              <td>{{ r.movement_type }}</td>
-              <td><a href="{{ url_for('item_detail', sku=r.sku) }}">{{ r.sku }}</a></td>
-              <td>{{ r.location_id }}</td>
-              <td class="text-end">{{ r.qty }}</td>
-              <td>{{ r.reference }}</td>
-              <td>{{ r.username }}</td>
+              <td class="text-nowrap small">{{ r.created_at or '—' }}</td>
+              <td>
+                {% if r.movement_type == 'RECEIVE' %}
+                  <span class="badge bg-success">{{ r.movement_type }}</span>
+                {% elif r.movement_type == 'ISSUE' %}
+                  <span class="badge bg-danger">{{ r.movement_type }}</span>
+                {% elif r.movement_type == 'TRANSFER' %}
+                  <span class="badge bg-primary">{{ r.movement_type }}</span>
+                {% elif 'ADJUST' in r.movement_type %}
+                  <span class="badge bg-warning text-dark">{{ r.movement_type }}</span>
+                {% else %}
+                  <span class="badge bg-secondary">{{ r.movement_type or '—' }}</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if r.sku and endpoint_exists('item_detail') %}
+                  <a href="{{ url_for('item_detail', sku=r.sku) }}" class="fw-semibold text-decoration-none">{{ r.sku }}</a>
+                {% else %}
+                  <span class="fw-semibold">{{ r.sku or '—' }}</span>
+                {% endif %}
+                {% if r.item_name and r.item_name != r.sku %}
+                  <div class="small text-muted">{{ r.item_name }}</div>
+                {% endif %}
+              </td>
+              <td class="small">{{ r.location or '—' }}</td>
+              <td class="small">{{ r.batch_no or '—' }}</td>
+              <td class="text-end text-nowrap fw-semibold {% if r.qty_sign == 'pos' %}text-success{% elif r.qty_sign == 'neg' %}text-danger{% endif %}">
+                {{ r.qty_display }}{% if r.unit %} <span class="fw-normal text-muted small">{{ r.unit }}</span>{% endif %}
+              </td>
+              <td class="small">
+                {% if r.movement_type == 'RECEIVE' and r.reference.startswith('GRN-') and endpoint_exists('print_receipt') %}
+                  <a href="{{ url_for('print_receipt', grn_no=r.reference) }}" target="_blank" rel="noopener">{{ r.reference }}</a>
+                {% elif r.movement_type == 'ISSUE' and r.reference.startswith('DN-') and endpoint_exists('print_delivery_note') %}
+                  <a href="{{ url_for('print_delivery_note', delivery_no=r.reference) }}" target="_blank" rel="noopener">{{ r.reference }}</a>
+                {% else %}
+                  {{ r.reference or '—' }}
+                {% endif %}
+                {% if r.notes and r.notes != ('GRN ' ~ r.reference) and r.notes != ('Delivery ' ~ r.reference) %}
+                  <div class="text-muted">{{ r.notes }}</div>
+                {% endif %}
+              </td>
+              <td class="small">{{ r.username or '—' }}</td>
             </tr>
           {% else %}
-            <tr><td colspan="7" class="text-center text-muted">No ledger entries</td></tr>
+            <tr>
+              <td colspan="8" class="text-center text-muted py-4">No ledger entries found</td>
+            </tr>
           {% endfor %}
         </tbody>
       </table>

@@ -30,6 +30,7 @@
         <li class="nav-item"><a class="nav-link text-white" href="{{ url_for('receive') }}">Receive</a></li>
         <li class="nav-item"><a class="nav-link text-white" href="{{ url_for('issue') }}">Issue</a></li>
         <li class="nav-item"><a class="nav-link text-white" href="{{ url_for('adjust_stock', sku='') if endpoint_exists('adjust_stock') else '#' }}">Adjust</a></li>
+        <a href="{{ url_for('adjust_stock_picker') }}">Adjust Stock</a>
         <li class="nav-item"><a class="nav-link text-white" href="{{ url_for('ledger') }}">Ledger</a></li>
       </ul>
 

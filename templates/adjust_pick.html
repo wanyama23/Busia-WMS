@@ -1,0 +1,121 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="container-fluid py-2 adjust-pick-page">
+  <div class="pick-shell mx-auto">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+      <div>
+        <h4 class="mb-0 fw-bold text-dark">Adjust Stock</h4>
+        <small class="text-muted">Choose an item below to record a count correction, receipt, or write-off.</small>
+      </div>
+      {% if endpoint_exists('ledger') %}
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-light border">&larr; Stock Ledger</a>
+      {% endif %}
+    </div>
+
+    <div class="card border-0 shadow-sm pick-card overflow-hidden">
+      <div class="pick-accent-bar"></div>
+      <div class="p-3 border-bottom bg-light">
+        <div class="input-group">
+          <span class="input-group-text bg-white border-end-0 text-muted">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+          </span>
+          <input type="text" id="itemSearch" class="form-control border-start-0"
+                 placeholder="Search by SKU or item name..." autocomplete="off">
+        </div>
+      </div>
+
+      {% if items %}
+        <div class="list-group list-group-flush" id="pickList">
+          {% for it in items %}
+            <a href="{{ url_for('adjust_stock', sku=it.sku) }}"
+               class="list-group-item list-group-item-action pick-row d-flex justify-content-between align-items-center gap-3 px-3 py-3"
+               data-search="{{ (it.sku ~ ' ' ~ it.name)|lower }}">
+              <div class="min-w-0">
+                <div class="d-flex align-items-center flex-wrap gap-2">
+                  <span class="fw-semibold text-dark text-truncate">{{ it.name }}</span>
+                  <span class="badge pick-sku">{{ it.sku }}</span>
+                </div>
+              </div>
+              <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                {% if it.is_negative %}
+                  <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">
+                    {{ it.on_hand_display }} {{ it.unit }}
+                  </span>
+                {% elif it.is_low %}
+                  <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-1">
+                    {{ it.on_hand_display }} {{ it.unit }}
+                  </span>
+                {% else %}
+                  <span class="badge bg-light text-dark border px-2 py-1">
+                    {{ it.on_hand_display }} {{ it.unit }}
+                  </span>
+                {% endif %}
+                <span class="text-muted small">&rarr;</span>
+              </div>
+            </a>
+          {% endfor %}
+        </div>
+        <div id="noPickMatches" class="p-4 text-center text-muted small d-none">
+          No items match your search.
+        </div>
+      {% else %}
+        <div class="p-4 text-center text-muted">
+          No items found in inventory yet.
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  const input = document.getElementById('itemSearch');
+  const rows = Array.from(document.querySelectorAll('#pickList .pick-row'));
+  const empty = document.getElementById('noPickMatches');
+  if (!input || !rows.length) return;
+
+  input.addEventListener('input', function () {
+    const q = input.value.trim().toLowerCase();
+    let visible = 0;
+    rows.forEach(row => {
+      const match = !q || (row.dataset.search || '').includes(q);
+      row.classList.toggle('d-none', !match);
+      if (match) visible++;
+    });
+    if (empty) empty.classList.toggle('d-none', visible > 0);
+  });
+});
+</script>
+
+<style>
+.adjust-pick-page .pick-shell {
+  max-width: 720px;
+}
+.adjust-pick-page .pick-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+.adjust-pick-page .pick-accent-bar {
+  height: 4px;
+  background: linear-gradient(90deg, #4f46e5, #0ea5e9);
+}
+.adjust-pick-page .pick-sku {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+.adjust-pick-page .pick-row:hover {
+  background: #f8fafc;
+}
+.adjust-pick-page #pickList {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+</style>
+{% endblock %}

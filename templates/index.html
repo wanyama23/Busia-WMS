@@ -1,119 +1,1441 @@
 {% extends "layout.html" %}
 {% block content %}
-<div class="container-fluid">
-  <!-- Top summary row -->
-  <div class="row g-3 mb-4">
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100">
-        <div class="card-body text-center">
-          <div class="card-title small text-muted">Active SKUs</div>
-          <div id="dash_active_skus" class="display-6 fw-bold">{{ stats.active_skus if stats and stats.active_skus is defined else (items|length) }}</div>
+<div class="container-fluid py-2 dash-page">
+
+  <!-- Header & live controls -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold dash-title">Warehouse Dashboard</h4>
+        <span class="dash-status-pill" id="dashStatusPill">
+          <span class="dash-status-dot" aria-hidden="true"></span>
+          <span id="dashStatusText">Live</span>
+        </span>
+      </div>
+      <div class="small text-muted mt-1">
+        Welcome back{% if user %}, <strong class="text-dark">{{ user }}</strong>{% endif %}
+        &middot; Last synced <span id="dashUpdatedAt">{{ now or '' }}</span>
+      </div>
+    </div>
+
+    <div class="d-flex align-items-center gap-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1" id="dashRefreshBtn">
+        <svg class="refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <polyline points="1 20 1 14 7 14"></polyline>
+          <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+        </svg>
+        <span>Refresh</span>
+      </button>
+      {% if endpoint_exists('receive') %}
+        <a href="{{ url_for('receive') }}" class="btn btn-sm btn-primary d-none d-sm-inline-flex align-items-center gap-1">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>Receive</span>
+        </a>
+      {% endif %}
+    </div>
+  </div>
+
+  <div id="dashErrorBanner" class="alert alert-warning py-2 px-3 small d-none mb-3" role="alert"></div>
+
+  <!-- Row 1: KPI summary cards -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card dash-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active SKUs</div>
+            <div class="kpi-value" id="dbActiveSkus">{{ stats.active_skus if stats else 0 }}</div>
+            <div class="kpi-sub" id="dbCategoriesSub">
+              {{ dashboard.categories_count if dashboard else 0 }} categor{{ 'y' if (dashboard and dashboard.categories_count == 1) else 'ies' }}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100">
-        <div class="card-body text-center">
-          <div class="card-title small text-muted">Units on hand</div>
-          <div id="dash_units_on_hand" class="display-6 fw-bold">{{ stats.units_on_hand if stats and stats.units_on_hand is defined else (items|sum(attribute='on_hand') if items else 0) }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card dash-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Units on hand</div>
+            <div class="kpi-value" id="dbUnitsOnHand">{{ '{:,.2f}'.format(stats.units_on_hand|float).rstrip('0').rstrip('.') if stats else 0 }}</div>
+            <div class="kpi-sub">Total inventory count</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100">
-        <div class="card-body text-center">
-          <div class="card-title small text-muted">Low stock alerts</div>
-          <div id="dash_low_stock_alerts" class="display-6 fw-bold text-warning">{{ low_alerts|length }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card dash-card kpi-card kpi-amber h-100 border-0 shadow-sm {% if stats and stats.low_stock_alerts > 0 %}has-alert{% endif %}" id="dbAlertCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Low stock alerts</div>
+            <div class="kpi-value {% if stats and stats.low_stock_alerts > 0 %}text-warning-emphasis{% else %}text-success{% endif %}" id="dbLowStockAlerts">
+              {{ stats.low_stock_alerts if stats else 0 }}
+            </div>
+            <div class="kpi-sub" id="dbAlertBreakdown">
+              {% if stats and stats.low_stock_alerts > 0 %}
+                {{ stats.low_only }} low &middot; {{ stats.out_of_stock }} out
+              {% else %}
+                All SKUs healthy
+              {% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-amber" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100">
-        <div class="card-body text-center">
-          <div class="card-title small text-muted">Recent movements</div>
-          <div id="dash_recent_count" class="display-6 fw-bold">{{ stats.recent_movements if stats and stats.recent_movements is defined else 0 }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card dash-card kpi-card kpi-emerald h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Movements (7d)</div>
+            <div class="kpi-value" id="dbMovements7d">{{ stats.movements_7d if stats else 0 }}</div>
+            <div class="kpi-sub" id="dbFlow7d">
+              <span class="text-success fw-medium">+{{ stats.units_in_7d if stats else 0 }}</span>
+              &middot;
+              <span class="text-danger fw-medium">&minus;{{ stats.units_out_7d if stats else 0 }}</span>
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Reorder alerts and right column -->
-  <div class="row">
-    <div class="col-lg-8">
-      <div class="card mb-3">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <strong>Reorder alerts</strong>
-          <small class="text-muted">Items at or below reorder level</small>
+  <!-- Row 2: Interactive charts -->
+  <div class="row g-3 mb-3">
+    <!-- Stock flow bar chart -->
+    <div class="col-12 col-xl-8">
+      <div class="card dash-card border-0 shadow-sm h-100">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div>
+            <h6 class="mb-0 fw-bold text-dark">Stock Flow</h6>
+            <small class="text-muted">Units received vs. issued (transfers excluded)</small>
+          </div>
+
+          <div class="d-flex align-items-center flex-wrap gap-3">
+            <div class="d-flex align-items-center gap-3 small">
+              <span class="d-inline-flex align-items-center gap-1">
+                <span class="legend-swatch swatch-in"></span>
+                In: <strong id="dbLegendIn">0</strong>
+              </span>
+              <span class="d-inline-flex align-items-center gap-1">
+                <span class="legend-swatch swatch-out"></span>
+                Out: <strong id="dbLegendOut">0</strong>
+              </span>
+            </div>
+
+            <div class="btn-group btn-group-sm" role="group" aria-label="Flow chart range">
+              <button type="button" class="btn btn-outline-secondary range-btn" data-range="7">7D</button>
+              <button type="button" class="btn btn-outline-secondary range-btn active" data-range="14">14D</button>
+              <button type="button" class="btn btn-outline-secondary range-btn" data-range="30">30D</button>
+            </div>
+          </div>
         </div>
 
-        <ul id="dash_reorder_alerts" class="list-group list-group-flush">
+        <div class="card-body px-3 px-md-4 pt-3 pb-2">
+          <div id="flowChartWrap" class="chart-wrap">
+            <div id="flowChartSvgHost" class="w-100"></div>
+            <div id="flowTooltip" class="chart-tooltip d-none" role="tooltip"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Inventory health donut -->
+    <div class="col-12 col-xl-4">
+      <div class="card dash-card border-0 shadow-sm h-100">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4">
+          <h6 class="mb-0 fw-bold text-dark">Inventory Health</h6>
+          <small class="text-muted">SKU status vs. reorder levels</small>
+        </div>
+
+        <div class="card-body p-3 p-md-4 d-flex flex-column justify-content-between gap-3">
+          <div class="d-flex justify-content-center align-items-center">
+            <div id="healthDonutHost" class="donut-host"></div>
+          </div>
+
+          <div id="healthLegend" class="d-flex flex-column gap-2"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Row 3: Reorder alerts + Quick actions / Distribution chart -->
+  <div class="row g-3 mb-3">
+    <!-- Reorder alerts -->
+    <div class="col-12 col-lg-7">
+      <div class="card dash-card border-0 shadow-sm h-100">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-2">
+            <h6 class="mb-0 fw-bold text-dark">Reorder Alerts</h6>
+            <span class="badge rounded-pill {% if dashboard and dashboard.low_alerts_total > 0 %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% else %}bg-success-subtle text-success border border-success-subtle{% endif %}" id="dbAlertsBadge">
+              {{ dashboard.low_alerts_total if dashboard else 0 }}
+            </span>
+          </div>
+          <small class="text-muted" id="dbAlertsMeta">Items at or below reorder level</small>
+        </div>
+
+        <ul id="dbReorderAlerts" class="list-group list-group-flush dash-alert-list">
           {% if low_alerts %}
             {% for it in low_alerts %}
-              <li class="list-group-item d-flex justify-content-between align-items-center">
-                <div class="me-3">
-                  <div class="fw-bold">{{ it.name }}</div>
-                  <div class="small text-muted">{{ it.sku }} · reorder {{ it.reorder_level }}</div>
-                </div>
-                <div class="text-end">
-                  <div class="small text-muted">{{ it.on_hand|default(0) }} {{ it.unit or '' }}</div>
-                  {% if endpoint_exists('item_detail') %}
-                    <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('item_detail', sku=it.sku) }}">View</a>
-                  {% else %}
-                    <a class="btn btn-sm btn-outline-primary mt-2" href="#">View</a>
-                  {% endif %}
+              <li class="list-group-item px-3 px-md-4 py-3">
+                <div class="d-flex justify-content-between align-items-start gap-3">
+                  <div class="min-w-0 flex-grow-1">
+                    <div class="d-flex align-items-center flex-wrap gap-2">
+                      <span class="fw-semibold text-dark text-truncate">{{ it.name }}</span>
+                      <span class="sku-chip">{{ it.sku }}</span>
+                      {% if it.status == 'out' %}
+                        <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Out of stock</span>
+                      {% else %}
+                        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Low</span>
+                      {% endif %}
+                    </div>
+                    <div class="d-flex align-items-center gap-2 mt-2">
+                      <div class="progress flex-grow-1 alert-progress" role="progressbar" aria-valuenow="{{ it.pct }}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="progress-bar {% if it.status == 'out' %}bg-danger{% else %}bg-warning{% endif %}" style="width: {{ it.pct }}%"></div>
+                      </div>
+                      <span class="small text-muted text-nowrap">
+                        <strong class="text-dark">{{ it.on_hand_display }}</strong> / {{ it.reorder_display }} {{ it.unit }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="d-flex flex-column flex-sm-row gap-1 flex-shrink-0">
+                    {% if endpoint_exists('adjust_stock') %}
+                      <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('adjust_stock', sku=it.sku) }}">Adjust</a>
+                    {% endif %}
+                    {% if endpoint_exists('item_detail') %}
+                      <a class="btn btn-sm btn-outline-primary" href="{{ url_for('item_detail', sku=it.sku) }}">View</a>
+                    {% endif %}
+                  </div>
                 </div>
               </li>
             {% endfor %}
           {% else %}
-            <li class="list-group-item">
-              <div class="text-muted">No reorder alerts. All items above reorder levels.</div>
+            <li class="list-group-item px-4 py-5 text-center">
+              <div class="text-success fw-semibold mb-1">All stocked up</div>
+              <div class="small text-muted">No items are currently at or below their reorder level.</div>
             </li>
           {% endif %}
         </ul>
       </div>
     </div>
 
-    <div class="col-lg-4">
+    <!-- Right column: Quick actions + Inventory Distribution chart -->
+    <div class="col-12 col-lg-5 d-flex flex-column gap-3">
       <!-- Quick actions -->
-      <div class="card mb-3">
-        <div class="card-header"><strong>Quick actions</strong></div>
-        <div class="card-body">
-          {% if endpoint_exists('receive') %}
-            <a class="btn btn-primary w-100 mb-2" href="{{ url_for('receive') }}">Receive stock</a>
-          {% else %}
-            <a class="btn btn-primary w-100 mb-2" href="#">Receive stock</a>
-          {% endif %}
+      <div class="card dash-card border-0 shadow-sm">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4">
+          <h6 class="mb-0 fw-bold text-dark">Quick Actions</h6>
+        </div>
+        <div class="card-body p-3">
+          <div class="row g-2">
+            <div class="col-6">
+              <a class="action-tile action-receive h-100" href="{{ url_for('receive') if endpoint_exists('receive') else '#' }}">
+                <span class="action-tile-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="12 5 12 19"></polyline>
+                    <polyline points="19 12 12 19 5 12"></polyline>
+                  </svg>
+                </span>
+                <span class="action-tile-title">Receive stock</span>
+                <span class="action-tile-sub">Create GRN</span>
+              </a>
+            </div>
 
-          {% if endpoint_exists('issue') %}
-            <a class="btn btn-outline-secondary w-100 mb-2" href="{{ url_for('issue') }}">Issue stock</a>
-          {% else %}
-            <a class="btn btn-outline-secondary w-100 mb-2" href="#">Issue stock</a>
-          {% endif %}
+            <div class="col-6">
+              <a class="action-tile action-issue h-100" href="{{ url_for('issue') if endpoint_exists('issue') else '#' }}">
+                <span class="action-tile-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="12 19 12 5"></polyline>
+                    <polyline points="5 12 12 5 19 12"></polyline>
+                  </svg>
+                </span>
+                <span class="action-tile-title">Issue stock</span>
+                <span class="action-tile-sub">Delivery note</span>
+              </a>
+            </div>
 
-          {% if endpoint_exists('adjust_stock') %}
-            <a class="btn btn-outline-secondary w-100" href="{{ url_for('adjust_stock', sku='') }}">Adjust stock</a>
-          {% else %}
-            <a class="btn btn-outline-secondary w-100" href="#">Adjust stock</a>
-          {% endif %}
+            <div class="col-6">
+              <a class="action-tile action-adjust h-100" href="{{ url_for('adjust_stock_picker') if endpoint_exists('adjust_stock_picker') else (url_for('ledger') if endpoint_exists('ledger') else '#') }}">
+                <span class="action-tile-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="4" y1="21" x2="4" y2="14"></line>
+                    <line x1="4" y1="10" x2="4" y2="3"></line>
+                    <line x1="12" y1="21" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12" y2="3"></line>
+                    <line x1="20" y1="21" x2="20" y2="16"></line>
+                    <line x1="20" y1="12" x2="20" y2="3"></line>
+                    <line x1="1" y1="14" x2="7" y2="14"></line>
+                    <line x1="9" y1="8" x2="15" y2="8"></line>
+                    <line x1="17" y1="16" x2="23" y2="16"></line>
+                  </svg>
+                </span>
+                <span class="action-tile-title">Adjust stock</span>
+                <span class="action-tile-sub">Count correction</span>
+              </a>
+            </div>
+
+            <div class="col-6">
+              <a class="action-tile action-ledger h-100" href="{{ url_for('ledger') if endpoint_exists('ledger') else '#' }}">
+                <span class="action-tile-icon" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="16" y1="13" x2="8" y2="13"></line>
+                    <line x1="16" y1="17" x2="8" y2="17"></line>
+                  </svg>
+                </span>
+                <span class="action-tile-title">Stock ledger</span>
+                <span class="action-tile-sub">Full audit trail</span>
+              </a>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="card">
-        <div class="card-header"><strong>Recent movements</strong></div>
-        <ul id="dash_recent_movements" class="list-group list-group-flush">
-          {% if recent_movements %}
-            {% for m in recent_movements %}
-              <li class="list-group-item">{{ m.when }} — {{ m.sku }}: {{ m.qty }} ({{ m.txn_type }})</li>
-            {% endfor %}
-          {% else %}
-            <li class="list-group-item text-muted">No recent movements.</li>
-          {% endif %}
-        </ul>
+      <!-- Inventory distribution chart -->
+      <div class="card dash-card border-0 shadow-sm flex-grow-1">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="mb-0 fw-bold text-dark">Stock Breakdown</h6>
+          <div class="btn-group btn-group-sm" role="group" aria-label="Distribution view">
+            <button type="button" class="btn btn-outline-secondary dist-btn active" data-dist="categories">Categories</button>
+            <button type="button" class="btn btn-outline-secondary dist-btn" data-dist="skus">Top SKUs</button>
+          </div>
+        </div>
+        <div class="card-body px-3 px-md-4 py-3">
+          <div id="distChartHost" class="d-flex flex-column gap-2"></div>
+        </div>
       </div>
     </div>
   </div>
+
+  <!-- Row 4: Recent movements -->
+  <div class="card dash-card border-0 shadow-sm">
+    <div class="card-header bg-transparent border-bottom py-3 px-3 px-md-4 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div>
+        <h6 class="mb-0 fw-bold text-dark">Recent Movements</h6>
+        <small class="text-muted">Latest inventory transactions recorded in the ledger</small>
+      </div>
+      {% if endpoint_exists('ledger') %}
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">View full ledger &rarr;</a>
+      {% endif %}
+    </div>
+
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr class="small text-muted text-uppercase">
+            <th class="ps-3 ps-md-4">Date (UTC)</th>
+            <th>Type</th>
+            <th>Item / SKU</th>
+            <th class="text-end">Qty</th>
+            <th>Reference</th>
+            <th class="pe-3 pe-md-4">User</th>
+          </tr>
+        </thead>
+        <tbody id="dbRecentMovements">
+          {% if recent_movements %}
+            {% for m in recent_movements %}
+              <tr>
+                <td class="ps-3 ps-md-4 small text-nowrap text-muted">{{ m.ts or '—' }}</td>
+                <td>
+                  {% if m.txn_type == 'RECEIVE' %}
+                    <span class="badge bg-success-subtle text-success border border-success-subtle">RECEIVE</span>
+                  {% elif m.txn_type == 'ISSUE' %}
+                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle">ISSUE</span>
+                  {% elif m.txn_type == 'TRANSFER' %}
+                    <span class="badge bg-primary-subtle text-primary border border-primary-subtle">TRANSFER</span>
+                  {% elif 'ADJUST' in m.txn_type %}
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">{{ m.txn_type }}</span>
+                  {% else %}
+                    <span class="badge bg-secondary-subtle text-secondary border">{{ m.txn_type or '—' }}</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if m.sku and endpoint_exists('item_detail') %}
+                    <a href="{{ url_for('item_detail', sku=m.sku) }}" class="fw-semibold text-decoration-none">{{ m.sku }}</a>
+                  {% else %}
+                    <span class="fw-semibold">{{ m.sku or '—' }}</span>
+                  {% endif %}
+                  {% if m.item_name and m.item_name != m.sku %}
+                    <div class="small text-muted">{{ m.item_name }}</div>
+                  {% endif %}
+                </td>
+                <td class="text-end text-nowrap fw-semibold {% if m.qty > 0 %}text-success{% elif m.qty < 0 %}text-danger{% endif %}">
+                  {{ m.qty_display }}{% if m.unit %} <span class="fw-normal text-muted small">{{ m.unit }}</span>{% endif %}
+                </td>
+                <td class="small">
+                  {% if m.txn_type == 'RECEIVE' and m.reference.startswith('GRN-') and endpoint_exists('print_receipt') %}
+                    <a href="{{ url_for('print_receipt', grn_no=m.reference) }}" target="_blank" rel="noopener">{{ m.reference }}</a>
+                  {% elif m.txn_type == 'ISSUE' and m.reference.startswith('DN-') and endpoint_exists('print_delivery_note') %}
+                    <a href="{{ url_for('print_delivery_note', delivery_no=m.reference) }}" target="_blank" rel="noopener">{{ m.reference }}</a>
+                  {% else %}
+                    {{ m.reference or '—' }}
+                  {% endif %}
+                </td>
+                <td class="pe-3 pe-md-4 small text-muted">{{ m.user or '—' }}</td>
+              </tr>
+            {% endfor %}
+          {% else %}
+            <tr>
+              <td colspan="6" class="text-center text-muted py-4">No recent movements recorded yet.</td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
 </div>
+
+<!-- Initial dashboard payload for instant zero-flash rendering -->
+<script id="dashboard-seed" type="application/json">{{ dashboard|tojson }}</script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  const ROUTES = {
+    apiDashboard: {{ url_for('api_dashboard')|tojson }},
+    itemBase: {{ (url_for('item_detail', sku='__SKU__') if endpoint_exists('item_detail') else '')|tojson }},
+    adjustBase: {{ (url_for('adjust_stock', sku='__SKU__') if endpoint_exists('adjust_stock') else '')|tojson }},
+    receiptBase: {{ (url_for('print_receipt', grn_no='__REF__') if endpoint_exists('print_receipt') else '')|tojson }},
+    deliveryBase: {{ (url_for('print_delivery_note', delivery_no='__REF__') if endpoint_exists('print_delivery_note') else '')|tojson }},
+  };
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const BAR_COLORS = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#64748b'];
+  const AUTO_REFRESH_MS = 60000;
+
+  let currentData = {};
+  try {
+    currentData = JSON.parse(document.getElementById('dashboard-seed').textContent || '{}');
+  } catch (e) {
+    currentData = {};
+  }
+
+  let selectedRange = 14;
+  let selectedDist = 'categories';
+  let isRefreshing = false;
+
+  const statusPill = document.getElementById('dashStatusPill');
+  const statusText = document.getElementById('dashStatusText');
+  const updatedAtEl = document.getElementById('dashUpdatedAt');
+  const refreshBtn = document.getElementById('dashRefreshBtn');
+  const errorBanner = document.getElementById('dashErrorBanner');
+
+  const flowWrap = document.getElementById('flowChartWrap');
+  const flowHost = document.getElementById('flowChartSvgHost');
+  const flowTooltip = document.getElementById('flowTooltip');
+  const legendInEl = document.getElementById('dbLegendIn');
+  const legendOutEl = document.getElementById('dbLegendOut');
+
+  const healthDonutHost = document.getElementById('healthDonutHost');
+  const healthLegend = document.getElementById('healthLegend');
+  const distHost = document.getElementById('distChartHost');
+
+  function svgEl(tag, attrs = {}) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function fmtNum(val) {
+    const num = Number(val || 0);
+    if (!Number.isFinite(num)) return '0';
+    return num.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function buildUrl(tpl, placeholder, value) {
+    if (!tpl || !value) return '';
+    return tpl.replace(placeholder, encodeURIComponent(value));
+  }
+
+  function getYScale(maxVal) {
+    if (!maxVal || maxVal <= 0) return { max: 4, ticks: [0, 1, 2, 3, 4] };
+    const rawStep = maxVal / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const norm = rawStep / mag;
+    let step;
+    if (norm <= 1) step = 1 * mag;
+    else if (norm <= 2) step = 2 * mag;
+    else if (norm <= 2.5) step = 2.5 * mag;
+    else if (norm <= 5) step = 5 * mag;
+    else step = 10 * mag;
+    step = Math.max(1, Math.ceil(step));
+    return { max: step * 4, ticks: [0, step, step * 2, step * 3, step * 4] };
+  }
+
+  function updateOnlineState() {
+    const online = navigator.onLine;
+    statusPill.classList.toggle('is-offline', !online);
+    statusText.textContent = online ? 'Live' : 'Offline';
+  }
+
+  // -----------------------------------------------------------------
+  // 1. Stock Flow Grouped Bar Chart (Received vs. Issued)
+  // -----------------------------------------------------------------
+  function renderFlowChart() {
+    flowHost.innerHTML = '';
+    flowTooltip.classList.add('d-none');
+
+    const fullSeries = Array.isArray(currentData.daily_series) ? currentData.daily_series : [];
+    const series = fullSeries.slice(-selectedRange);
+
+    const totalIn = series.reduce((s, d) => s + Number(d.qty_in || 0), 0);
+    const totalOut = series.reduce((s, d) => s + Number(d.qty_out || 0), 0);
+    legendInEl.textContent = fmtNum(totalIn);
+    legendOutEl.textContent = fmtNum(totalOut);
+
+    if (!series.length) {
+      flowHost.appendChild(makeEl('div', 'text-center text-muted small py-5', 'No stock movement data available yet.'));
+      return;
+    }
+
+    const wrapWidth = Math.max(300, flowWrap.clientWidth || 600);
+    const height = 240;
+    const pad = { top: 14, right: 12, bottom: 32, left: 46 };
+    const plotW = wrapWidth - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+
+    const maxVal = Math.max(
+      0,
+      ...series.map(d => Math.max(Number(d.qty_in || 0), Number(d.qty_out || 0)))
+    );
+    const scale = getYScale(maxVal);
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${wrapWidth} ${height}`,
+      width: '100%',
+      height: height,
+      role: 'img',
+      'aria-label': `Stock received versus issued over the last ${selectedRange} days`
+    });
+
+    // Horizontal gridlines & Y-axis labels
+    scale.ticks.forEach(tick => {
+      const y = pad.top + plotH - (tick / scale.max) * plotH;
+      svg.appendChild(svgEl('line', {
+        x1: pad.left,
+        x2: pad.left + plotW,
+        y1: y,
+        y2: y,
+        stroke: tick === 0 ? '#cbd5e1' : '#e2e8f0',
+        'stroke-width': 1,
+        'stroke-dasharray': tick === 0 ? '' : '3 3'
+      }));
+      const lbl = svgEl('text', {
+        x: pad.left - 8,
+        y: y + 4,
+        'text-anchor': 'end',
+        fill: '#64748b',
+        'font-size': 11,
+        'font-family': 'system-ui, -apple-system, sans-serif'
+      });
+      lbl.textContent = fmtNum(tick);
+      svg.appendChild(lbl);
+    });
+
+    const stepW = plotW / series.length;
+    const innerPad = Math.max(2, stepW * 0.16);
+    const pairW = Math.max(6, stepW - innerPad * 2);
+    const gap = series.length > 20 ? 1.5 : 3;
+    const barW = Math.max(2.5, (pairW - gap) / 2);
+
+    // Thin X labels so dates never overlap
+    const maxLabels = wrapWidth < 460 ? 5 : (selectedRange === 30 ? 8 : (selectedRange === 14 ? 7 : 7));
+    const labelEvery = Math.max(1, Math.ceil(series.length / maxLabels));
+
+    series.forEach((d, idx) => {
+      const xBase = pad.left + idx * stepW;
+      const groupX = xBase + (stepW - (barW * 2 + gap)) / 2;
+
+      // Hover highlight column
+      const hoverBg = svgEl('rect', {
+        x: xBase,
+        y: pad.top,
+        width: stepW,
+        height: plotH,
+        rx: 4,
+        fill: '#f1f5f9',
+        opacity: 0
+      });
+      svg.appendChild(hoverBg);
+
+      const qIn = Number(d.qty_in || 0);
+      const qOut = Number(d.qty_out || 0);
+
+      const hIn = qIn > 0 ? Math.max(3, (qIn / scale.max) * plotH) : 0;
+      const hOut = qOut > 0 ? Math.max(3, (qOut / scale.max) * plotH) : 0;
+
+      if (hIn > 0) {
+        svg.appendChild(svgEl('rect', {
+          x: groupX,
+          y: pad.top + plotH - hIn,
+          width: barW,
+          height: hIn,
+          rx: Math.min(3, barW / 2),
+          fill: '#10b981',
+          class: 'flow-bar'
+        }));
+      }
+
+      if (hOut > 0) {
+        svg.appendChild(svgEl('rect', {
+          x: groupX + barW + gap,
+          y: pad.top + plotH - hOut,
+          width: barW,
+          height: hOut,
+          rx: Math.min(3, barW / 2),
+          fill: '#ef4444',
+          class: 'flow-bar'
+        }));
+      }
+
+      if (idx % labelEvery === 0 || idx === series.length - 1) {
+        const isTooCloseToLast = idx !== series.length - 1 && (series.length - 1 - idx) < Math.max(1, labelEvery / 2);
+        if (!isTooCloseToLast) {
+          const xTxt = svgEl('text', {
+            x: xBase + stepW / 2,
+            y: height - 10,
+            'text-anchor': 'middle',
+            fill: '#64748b',
+            'font-size': 10.5,
+            'font-family': 'system-ui, -apple-system, sans-serif'
+          });
+          xTxt.textContent = d.label || d.date;
+          svg.appendChild(xTxt);
+        }
+      }
+
+      // Interactive hit target
+      const hit = svgEl('rect', {
+        x: xBase,
+        y: pad.top,
+        width: stepW,
+        height: plotH + 22,
+        fill: 'transparent',
+        style: 'cursor: pointer'
+      });
+
+      const showTip = (clientX, clientY) => {
+        hoverBg.setAttribute('opacity', '0.85');
+        flowTooltip.innerHTML = '';
+        flowTooltip.appendChild(makeEl('div', 'fw-semibold mb-1', d.label || d.date));
+
+        const rIn = makeEl('div', 'd-flex justify-content-between gap-3');
+        rIn.appendChild(makeEl('span', 'text-emerald', 'Received'));
+        rIn.appendChild(makeEl('strong', '', '+' + fmtNum(qIn)));
+        flowTooltip.appendChild(rIn);
+
+        const rOut = makeEl('div', 'd-flex justify-content-between gap-3');
+        rOut.appendChild(makeEl('span', 'text-rose', 'Issued'));
+        rOut.appendChild(makeEl('strong', '', '−' + fmtNum(qOut)));
+        flowTooltip.appendChild(rOut);
+
+        const net = qIn - qOut;
+        const rMeta = makeEl('div', 'd-flex justify-content-between gap-3 mt-1 pt-1 border-top border-secondary-subtle tip-meta');
+        rMeta.appendChild(makeEl('span', '', `${d.count || 0} txn${(d.count || 0) === 1 ? '' : 's'}`));
+        rMeta.appendChild(makeEl('span', '', 'Net ' + (net > 0 ? '+' : '') + fmtNum(net)));
+        flowTooltip.appendChild(rMeta);
+
+        flowTooltip.classList.remove('d-none');
+
+        const rect = flowWrap.getBoundingClientRect();
+        const tipW = flowTooltip.offsetWidth || 135;
+        const tipH = flowTooltip.offsetHeight || 82;
+        const relX = clientX - rect.left;
+        const relY = clientY - rect.top;
+
+        const left = Math.max(8, Math.min(rect.width - tipW - 8, relX - tipW / 2));
+        const top = Math.max(4, relY - tipH - 14);
+        flowTooltip.style.left = left + 'px';
+        flowTooltip.style.top = top + 'px';
+      };
+
+      const hideTip = () => {
+        hoverBg.setAttribute('opacity', '0');
+        flowTooltip.classList.add('d-none');
+      };
+
+      hit.addEventListener('mouseenter', e => showTip(e.clientX, e.clientY));
+      hit.addEventListener('mousemove', e => showTip(e.clientX, e.clientY));
+      hit.addEventListener('mouseleave', hideTip);
+      hit.addEventListener('touchstart', e => {
+        if (e.touches && e.touches[0]) {
+          showTip(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      }, { passive: true });
+      svg.appendChild(hit);
+    });
+
+    flowHost.appendChild(svg);
+
+    if (totalIn === 0 && totalOut === 0) {
+      const hint = makeEl(
+        'div',
+        'text-center text-muted small mt-1',
+        `No received or issued units recorded in the last ${selectedRange} days.`
+      );
+      flowHost.appendChild(hint);
+    }
+  }
+
+  // -----------------------------------------------------------------
+  // 2. Inventory Health Donut Chart
+  // -----------------------------------------------------------------
+  function renderHealthChart() {
+    healthDonutHost.innerHTML = '';
+    healthLegend.innerHTML = '';
+
+    const h = currentData.health || { healthy: 0, low: 0, out: 0, total: 0 };
+    const total = Number(h.total || 0);
+    const segments = [
+      { key: 'healthy', label: 'Healthy stock', value: Number(h.healthy || 0), color: '#10b981' },
+      { key: 'low', label: 'Low stock', value: Number(h.low || 0), color: '#f59e0b' },
+      { key: 'out', label: 'Out of stock', value: Number(h.out || 0), color: '#ef4444' },
+    ];
+
+    const size = 168;
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = 60;
+    const circ = 2 * Math.PI * r;
+
+    const svg = svgEl('svg', {
+      viewBox: `0 0 ${size} ${size}`,
+      width: size,
+      height: size,
+      role: 'img',
+      'aria-label': 'Inventory health donut chart'
+    });
+
+    // Background track
+    svg.appendChild(svgEl('circle', {
+      cx, cy, r,
+      fill: 'none',
+      stroke: '#e2e8f0',
+      'stroke-width': 20
+    }));
+
+    const ringNodes = {};
+    let offset = 0;
+    if (total > 0) {
+      segments.forEach(seg => {
+        if (seg.value <= 0) return;
+        const len = (seg.value / total) * circ;
+        const circle = svgEl('circle', {
+          cx, cy, r,
+          fill: 'none',
+          stroke: seg.color,
+          'stroke-width': 20,
+          'stroke-dasharray': `${len} ${circ}`,
+          'stroke-dashoffset': -offset,
+          transform: `rotate(-90 ${cx} ${cy})`,
+          class: 'donut-seg'
+        });
+        svg.appendChild(circle);
+        ringNodes[seg.key] = circle;
+        offset += len;
+      });
+    }
+
+    const healthyPct = total > 0 ? Math.round((Number(h.healthy || 0) / total) * 100) : 0;
+    const centerVal = svgEl('text', {
+      x: cx, y: cy - 2,
+      'text-anchor': 'middle',
+      fill: '#0f172a',
+      'font-size': 26,
+      'font-weight': 700,
+      'font-family': 'system-ui, -apple-system, sans-serif'
+    });
+    centerVal.textContent = total > 0 ? `${healthyPct}%` : '0';
+    svg.appendChild(centerVal);
+
+    const centerSub = svgEl('text', {
+      x: cx, y: cy + 16,
+      'text-anchor': 'middle',
+      fill: '#64748b',
+      'font-size': 11,
+      'font-family': 'system-ui, -apple-system, sans-serif'
+    });
+    centerSub.textContent = total > 0 ? 'Healthy SKUs' : 'No SKUs';
+    svg.appendChild(centerSub);
+
+    healthDonutHost.appendChild(svg);
+
+    const setHighlight = (activeSeg) => {
+      Object.entries(ringNodes).forEach(([k, node]) => {
+        const isActive = activeSeg && activeSeg.key === k;
+        node.setAttribute('stroke-width', isActive ? '24' : '20');
+        node.setAttribute('opacity', activeSeg && !isActive ? '0.4' : '1');
+      });
+      if (activeSeg && total > 0) {
+        centerVal.textContent = `${Math.round((activeSeg.value / total) * 100)}%`;
+        centerSub.textContent = activeSeg.label;
+      } else {
+        centerVal.textContent = total > 0 ? `${healthyPct}%` : '0';
+        centerSub.textContent = total > 0 ? 'Healthy SKUs' : 'No SKUs';
+      }
+    };
+
+    segments.forEach(seg => {
+      const pct = total > 0 ? Math.round((seg.value / total) * 100) : 0;
+      const row = makeEl('div', 'health-row d-flex justify-content-between align-items-center px-2 py-2 rounded');
+      const left = makeEl('div', 'd-flex align-items-center gap-2');
+      const dot = makeEl('span', 'legend-swatch');
+      dot.style.backgroundColor = seg.color;
+      left.appendChild(dot);
+      left.appendChild(makeEl('span', 'small fw-medium text-dark', seg.label));
+
+      const right = makeEl('div', 'd-flex align-items-center gap-2 small');
+      right.appendChild(makeEl('strong', 'text-dark', fmtNum(seg.value)));
+      right.appendChild(makeEl('span', 'text-muted', `(${pct}%)`));
+
+      row.appendChild(left);
+      row.appendChild(right);
+
+      row.addEventListener('mouseenter', () => setHighlight(seg));
+      row.addEventListener('mouseleave', () => setHighlight(null));
+      if (ringNodes[seg.key]) {
+        ringNodes[seg.key].addEventListener('mouseenter', () => setHighlight(seg));
+        ringNodes[seg.key].addEventListener('mouseleave', () => setHighlight(null));
+      }
+
+      healthLegend.appendChild(row);
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // 3. Stock Breakdown Horizontal Bar Chart (Categories / Top SKUs)
+  // -----------------------------------------------------------------
+  function renderDistChart() {
+    distHost.innerHTML = '';
+
+    const items = selectedDist === 'categories'
+      ? (Array.isArray(currentData.categories) ? currentData.categories : [])
+      : (Array.isArray(currentData.top_skus) ? currentData.top_skus : []);
+
+    if (!items.length) {
+      distHost.appendChild(makeEl('div', 'text-muted small text-center py-4', 'No inventory items yet.'));
+      return;
+    }
+
+    const maxUnits = Math.max(1, ...items.map(it => Number(it.units || 0)));
+
+    items.forEach((it, idx) => {
+      const units = Number(it.units || 0);
+      const pct = Math.max(units > 0 ? 4 : 0, Math.round((units / maxUnits) * 100));
+      const color = BAR_COLORS[idx % BAR_COLORS.length];
+
+      const row = makeEl('div', 'dist-row');
+      const header = makeEl('div', 'd-flex justify-content-between align-items-baseline gap-2 mb-1');
+
+      const labelText = selectedDist === 'categories'
+        ? `${it.name || 'Uncategorized'}`
+        : `${it.name || it.sku}`;
+
+      if (selectedDist === 'skus' && ROUTES.itemBase && it.sku) {
+        const a = makeEl('a', 'small fw-medium text-dark text-decoration-none text-truncate', labelText);
+        a.href = buildUrl(ROUTES.itemBase, '__SKU__', it.sku);
+        a.title = `${it.sku} — ${it.name}`;
+        header.appendChild(a);
+      } else {
+        const span = makeEl('span', 'small fw-medium text-dark text-truncate', labelText);
+        span.title = labelText;
+        header.appendChild(span);
+      }
+
+      const valueLabel = selectedDist === 'categories'
+        ? `${fmtNum(units)} units`
+        : `${fmtNum(units)} ${it.unit || ''}`.trim();
+
+      header.appendChild(makeEl('span', 'small text-muted text-nowrap fw-semibold', valueLabel));
+
+      const track = makeEl('div', 'dist-track');
+      const fill = makeEl('div', 'dist-fill');
+      fill.style.width = pct + '%';
+      fill.style.backgroundColor = color;
+      track.appendChild(fill);
+
+      row.appendChild(header);
+      row.appendChild(track);
+      distHost.appendChild(row);
+    });
+  }
+
+  // -----------------------------------------------------------------
+  // Refresh KPIs, alerts, and recent movements safely via textContent
+  // -----------------------------------------------------------------
+  function renderSummary(d) {
+    const stats = d.stats || {};
+    document.getElementById('dbActiveSkus').textContent = fmtNum(stats.active_skus ?? d.active_skus ?? 0);
+    const catCount = Number(d.categories_count || 0);
+    document.getElementById('dbCategoriesSub').textContent = `${catCount} categor${catCount === 1 ? 'y' : 'ies'}`;
+
+    document.getElementById('dbUnitsOnHand').textContent = fmtNum(stats.units_on_hand ?? d.units_on_hand ?? 0);
+
+    const lowTotal = Number(stats.low_stock_alerts ?? d.low_alerts_total ?? d.low_stock_alerts ?? 0);
+    const lowEl = document.getElementById('dbLowStockAlerts');
+    lowEl.textContent = fmtNum(lowTotal);
+    lowEl.classList.toggle('text-warning-emphasis', lowTotal > 0);
+    lowEl.classList.toggle('text-success', lowTotal <= 0);
+
+    document.getElementById('dbAlertCard').classList.toggle('has-alert', lowTotal > 0);
+    document.getElementById('dbAlertBreakdown').textContent = lowTotal > 0
+      ? `${fmtNum(stats.low_only || 0)} low · ${fmtNum(stats.out_of_stock || 0)} out`
+      : 'All SKUs healthy';
+
+    document.getElementById('dbMovements7d').textContent = fmtNum(stats.movements_7d || 0);
+    const flow7 = document.getElementById('dbFlow7d');
+    flow7.innerHTML = '';
+    flow7.appendChild(makeEl('span', 'text-success fw-medium', '+' + fmtNum(stats.units_in_7d || 0)));
+    flow7.appendChild(document.createTextNode(' · '));
+    flow7.appendChild(makeEl('span', 'text-danger fw-medium', '−' + fmtNum(stats.units_out_7d || 0)));
+
+    if (d.updated_at) updatedAtEl.textContent = d.updated_at;
+  }
+
+  function renderAlerts(d) {
+    const listEl = document.getElementById('dbReorderAlerts');
+    const badgeEl = document.getElementById('dbAlertsBadge');
+    const metaEl = document.getElementById('dbAlertsMeta');
+    const alerts = Array.isArray(d.reorder_alerts) ? d.reorder_alerts : [];
+    const totalAlerts = Number(d.low_alerts_total ?? alerts.length);
+
+    badgeEl.textContent = fmtNum(totalAlerts);
+    badgeEl.className = 'badge rounded-pill ' + (
+      totalAlerts > 0
+        ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
+        : 'bg-success-subtle text-success border border-success-subtle'
+    );
+    metaEl.textContent = totalAlerts > alerts.length
+      ? `Showing top ${alerts.length} of ${totalAlerts} items`
+      : 'Items at or below reorder level';
+
+    listEl.innerHTML = '';
+    if (!alerts.length) {
+      const li = makeEl('li', 'list-group-item px-4 py-5 text-center');
+      li.appendChild(makeEl('div', 'text-success fw-semibold mb-1', 'All stocked up'));
+      li.appendChild(makeEl('div', 'small text-muted', 'No items are currently at or below their reorder level.'));
+      listEl.appendChild(li);
+      return;
+    }
+
+    alerts.forEach(it => {
+      const onHand = Number(it.on_hand || 0);
+      const reorder = Number(it.reorder_level || 0);
+      const isOut = it.status === 'out' || onHand <= 0;
+      const pct = it.pct !== undefined ? Number(it.pct) : (onHand > 0 ? Math.min(100, Math.max(6, Math.round((onHand / Math.max(1, reorder)) * 100))) : 0);
+
+      const li = makeEl('li', 'list-group-item px-3 px-md-4 py-3');
+      const outer = makeEl('div', 'd-flex justify-content-between align-items-start gap-3');
+      const left = makeEl('div', 'min-w-0 flex-grow-1');
+
+      const top = makeEl('div', 'd-flex align-items-center flex-wrap gap-2');
+      top.appendChild(makeEl('span', 'fw-semibold text-dark text-truncate', it.name || it.sku));
+      top.appendChild(makeEl('span', 'sku-chip', it.sku));
+      top.appendChild(makeEl(
+        'span',
+        'badge ' + (isOut ? 'bg-danger-subtle text-danger border border-danger-subtle' : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'),
+        isOut ? 'Out of stock' : 'Low'
+      ));
+
+      const barWrap = makeEl('div', 'd-flex align-items-center gap-2 mt-2');
+      const prog = makeEl('div', 'progress flex-grow-1 alert-progress');
+      const bar = makeEl('div', 'progress-bar ' + (isOut ? 'bg-danger' : 'bg-warning'));
+      bar.style.width = pct + '%';
+      prog.appendChild(bar);
+
+      const counts = makeEl('span', 'small text-muted text-nowrap');
+      counts.appendChild(makeEl('strong', 'text-dark', it.on_hand_display ?? fmtNum(onHand)));
+      counts.appendChild(document.createTextNode(` / ${it.reorder_display ?? fmtNum(reorder)} ${it.unit || ''}`.trimEnd()));
+
+      barWrap.appendChild(prog);
+      barWrap.appendChild(counts);
+      left.appendChild(top);
+      left.appendChild(barWrap);
+
+      const actions = makeEl('div', 'd-flex flex-column flex-sm-row gap-1 flex-shrink-0');
+      if (ROUTES.adjustBase && it.sku) {
+        const adj = makeEl('a', 'btn btn-sm btn-outline-secondary', 'Adjust');
+        adj.href = buildUrl(ROUTES.adjustBase, '__SKU__', it.sku);
+        actions.appendChild(adj);
+      }
+      if (ROUTES.itemBase && it.sku) {
+        const vw = makeEl('a', 'btn btn-sm btn-outline-primary', 'View');
+        vw.href = buildUrl(ROUTES.itemBase, '__SKU__', it.sku);
+        actions.appendChild(vw);
+      }
+
+      outer.appendChild(left);
+      outer.appendChild(actions);
+      li.appendChild(outer);
+      listEl.appendChild(li);
+    });
+  }
+
+  function renderMovements(d) {
+    const tbody = document.getElementById('dbRecentMovements');
+    const rows = Array.isArray(d.recent_movements) ? d.recent_movements : [];
+    tbody.innerHTML = '';
+
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = makeEl('td', 'text-center text-muted py-4', 'No recent movements recorded yet.');
+      td.colSpan = 6;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    rows.forEach(m => {
+      const tr = document.createElement('tr');
+      tr.appendChild(makeEl('td', 'ps-3 ps-md-4 small text-nowrap text-muted', m.ts || '—'));
+
+      const tdType = document.createElement('td');
+      const t = String(m.txn_type || '').toUpperCase();
+      let badgeCls = 'badge bg-secondary-subtle text-secondary border';
+      if (t === 'RECEIVE') badgeCls = 'badge bg-success-subtle text-success border border-success-subtle';
+      else if (t === 'ISSUE') badgeCls = 'badge bg-danger-subtle text-danger border border-danger-subtle';
+      else if (t === 'TRANSFER') badgeCls = 'badge bg-primary-subtle text-primary border border-primary-subtle';
+      else if (t.includes('ADJUST')) badgeCls = 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle';
+      tdType.appendChild(makeEl('span', badgeCls, t || '—'));
+      tr.appendChild(tdType);
+
+      const tdItem = document.createElement('td');
+      if (m.sku && ROUTES.itemBase) {
+        const link = makeEl('a', 'fw-semibold text-decoration-none', m.sku);
+        link.href = buildUrl(ROUTES.itemBase, '__SKU__', m.sku);
+        tdItem.appendChild(link);
+      } else {
+        tdItem.appendChild(makeEl('span', 'fw-semibold', m.sku || '—'));
+      }
+      if (m.item_name && m.item_name !== m.sku) {
+        tdItem.appendChild(makeEl('div', 'small text-muted', m.item_name));
+      }
+      tr.appendChild(tdItem);
+
+      const qNum = Number(m.qty || 0);
+      const tdQty = makeEl('td', 'text-end text-nowrap fw-semibold ' + (qNum > 0 ? 'text-success' : (qNum < 0 ? 'text-danger' : '')));
+      tdQty.appendChild(document.createTextNode(m.qty_display ?? (qNum > 0 ? '+' + fmtNum(qNum) : fmtNum(qNum))));
+      if (m.unit) {
+        tdQty.appendChild(document.createTextNode(' '));
+        tdQty.appendChild(makeEl('span', 'fw-normal text-muted small', m.unit));
+      }
+      tr.appendChild(tdQty);
+
+      const tdRef = makeEl('td', 'small');
+      const ref = m.reference || '';
+      if (t === 'RECEIVE' && ref.startsWith('GRN-') && ROUTES.receiptBase) {
+        const a = makeEl('a', '', ref);
+        a.href = buildUrl(ROUTES.receiptBase, '__REF__', ref);
+        a.target = '_blank';
+        a.rel = 'noopener';
+        tdRef.appendChild(a);
+      } else if (t === 'ISSUE' && ref.startsWith('DN-') && ROUTES.deliveryBase) {
+        const a = makeEl('a', '', ref);
+        a.href = buildUrl(ROUTES.deliveryBase, '__REF__', ref);
+        a.target = '_blank';
+        a.rel = 'noopener';
+        tdRef.appendChild(a);
+      } else {
+        tdRef.textContent = ref || '—';
+      }
+      tr.appendChild(tdRef);
+
+      tr.appendChild(makeEl('td', 'pe-3 pe-md-4 small text-muted', m.user || '—'));
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderAll(data) {
+    renderSummary(data);
+    renderFlowChart();
+    renderHealthChart();
+    renderDistChart();
+    renderAlerts(data);
+    renderMovements(data);
+  }
+
+  async function refreshDashboard(silent = false) {
+    if (isRefreshing || !navigator.onLine) {
+      updateOnlineState();
+      return;
+    }
+    isRefreshing = true;
+    refreshBtn.disabled = true;
+    refreshBtn.classList.add('is-spinning');
+    errorBanner.classList.add('d-none');
+
+    try {
+      const res = await fetch(ROUTES.apiDashboard, {
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (json && json.status !== 'error') {
+        currentData = json;
+        renderAll(currentData);
+      }
+    } catch (err) {
+      if (!silent) {
+        errorBanner.textContent = 'Could not refresh live dashboard data. Showing last loaded figures.';
+        errorBanner.classList.remove('d-none');
+      }
+    } finally {
+      isRefreshing = false;
+      refreshBtn.disabled = false;
+      refreshBtn.classList.remove('is-spinning');
+    }
+  }
+
+  // Controls
+  refreshBtn.addEventListener('click', () => refreshDashboard(false));
+
+  document.querySelectorAll('.range-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.range-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      selectedRange = parseInt(btn.getAttribute('data-range'), 10) || 14;
+      renderFlowChart();
+    });
+  });
+
+  document.querySelectorAll('.dist-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.dist-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      selectedDist = btn.getAttribute('data-dist') || 'categories';
+      renderDistChart();
+    });
+  });
+
+  window.addEventListener('online', () => {
+    updateOnlineState();
+    refreshDashboard(true);
+  });
+  window.addEventListener('offline', updateOnlineState);
+
+  // Keep flow chart crisp across resizes
+  let resizeTimer;
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(renderFlowChart, 80);
+    });
+    ro.observe(flowWrap);
+  } else {
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(renderFlowChart, 120);
+    });
+  }
+
+  // Initial render from seeded data
+  updateOnlineState();
+  renderFlowChart();
+  renderHealthChart();
+  renderDistChart();
+
+  // Gentle auto-refresh when tab is active
+  setInterval(() => {
+    if (!document.hidden && navigator.onLine) refreshDashboard(true);
+  }, AUTO_REFRESH_MS);
+});
+</script>
+
+<style>
+.dash-page .dash-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.dash-page .dash-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+/* Status pill */
+.dash-page .dash-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+}
+.dash-page .dash-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  animation: dashPulse 2s ease-in-out infinite;
+}
+.dash-page .dash-status-pill.is-offline {
+  color: #991b1b;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+.dash-page .dash-status-pill.is-offline .dash-status-dot {
+  background: #ef4444;
+  animation: none;
+}
+@keyframes dashPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+/* Refresh spin */
+.dash-page .is-spinning .refresh-icon {
+  animation: dashSpin 0.8s linear infinite;
+}
+@keyframes dashSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* KPI cards */
+.dash-page .kpi-card {
+  position: relative;
+  overflow: hidden;
+}
+.dash-page .kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0.5rem 1.25rem rgba(15, 23, 42, 0.08) !important;
+}
+.dash-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.dash-page .kpi-indigo::before { background: #4f46e5; }
+.dash-page .kpi-sky::before { background: #0ea5e9; }
+.dash-page .kpi-amber::before { background: #f59e0b; }
+.dash-page .kpi-emerald::before { background: #10b981; }
+.dash-page .kpi-amber.has-alert { border-color: #fcd34d !important; }
+
+.dash-page .kpi-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.dash-page .kpi-value {
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.25rem;
+  letter-spacing: -0.02em;
+}
+.dash-page .kpi-sub {
+  font-size: 0.78rem;
+  color: #64748b;
+  margin-top: 0.25rem;
+}
+.dash-page .kpi-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 0.65rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.dash-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+.dash-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.dash-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+.dash-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+
+/* Charts */
+.dash-page .chart-wrap {
+  position: relative;
+  min-height: 240px;
+}
+.dash-page .flow-bar {
+  transition: opacity 0.15s ease;
+}
+.dash-page .chart-tooltip {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.76rem;
+  min-width: 136px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.25);
+}
+.dash-page .chart-tooltip .text-emerald { color: #34d399; }
+.dash-page .chart-tooltip .text-rose { color: #f87171; }
+.dash-page .chart-tooltip .tip-meta { color: #cbd5e1; font-size: 0.7rem; }
+
+.dash-page .legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.dash-page .swatch-in { background: #10b981; }
+.dash-page .swatch-out { background: #ef4444; }
+
+.dash-page .donut-seg {
+  transition: stroke-width 0.18s ease, opacity 0.18s ease;
+  cursor: pointer;
+}
+.dash-page .health-row {
+  background: #f8fafc;
+  border: 1px solid #f1f5f9;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  cursor: default;
+}
+.dash-page .health-row:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+/* Breakdown horizontal bars */
+.dash-page .dist-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  overflow: hidden;
+}
+.dash-page .dist-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+/* Reorder alerts */
+.dash-page .dash-alert-list {
+  max-height: 410px;
+  overflow-y: auto;
+}
+.dash-page .sku-chip {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.12em 0.45em;
+}
+.dash-page .alert-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  max-width: 240px;
+}
+
+/* Quick action tiles */
+.dash-page .action-tile {
+  display: flex;
+  flex-direction: column;
+  padding: 0.75rem 0.85rem;
+  border-radius: 0.65rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  text-decoration: none;
+  color: #0f172a;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+.dash-page .action-tile:hover {
+  transform: translateY(-1px);
+  background: #ffffff;
+}
+.dash-page .action-tile-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.45rem;
+}
+.dash-page .action-tile-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.dash-page .action-tile-sub {
+  font-size: 0.72rem;
+  color: #64748b;
+  margin-top: 0.1rem;
+}
+.dash-page .action-receive .action-tile-icon { background: #d1fae5; color: #059669; }
+.dash-page .action-receive:hover { border-color: #6ee7b7; }
+.dash-page .action-issue .action-tile-icon { background: #fee2e2; color: #dc2626; }
+.dash-page .action-issue:hover { border-color: #fca5a5; }
+.dash-page .action-adjust .action-tile-icon { background: #eef2ff; color: #4f46e5; }
+.dash-page .action-adjust:hover { border-color: #a5b4fc; }
+.dash-page .action-ledger .action-tile-icon { background: #e0f2fe; color: #0284c7; }
+.dash-page .action-ledger:hover { border-color: #7dd3fc; }
+
+/* Range & breakdown button active state */
+.dash-page .range-btn.active,
+.dash-page .dist-btn.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+@media (max-width: 575.98px) {
+  .dash-page .kpi-value {
+    font-size: 1.45rem;
+  }
+  .dash-page .kpi-icon {
+    width: 34px;
+    height: 34px;
+  }
+}
+</style>
 {% endblock %}

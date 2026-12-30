@@ -1,111 +1,119 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="container-fluid">
-  <div class="card p-3 mb-3">
-    <div class="d-flex justify-content-between align-items-start mb-2">
-      <div>
-        <h5 class="mb-0">Delivery Note</h5>
-        <small class="text-muted">Issue & Dispatch</small>
+  <form id="issueForm" novalidate>
+    <div class="card p-3 mb-3">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <div>
+          <h5 class="mb-0">Delivery Note</h5>
+          <small class="text-muted">Issue &amp; Dispatch</small>
+        </div>
+      </div>
+
+      <div class="row g-2">
+        <div class="col-md-4">
+          <label for="delivery_no" class="form-label small">Delivery Note No</label>
+          <input id="delivery_no" class="form-control" placeholder="Assigned on confirm" readonly>
+        </div>
+
+        <div class="col-md-4">
+          <label for="order_ref" class="form-label small">Order / PO Ref</label>
+          <input id="order_ref" class="form-control" placeholder="Assigned on confirm" readonly>
+        </div>
+
+        <div class="col-md-4">
+          <label for="recipient" class="form-label small">Recipient name *</label>
+          <input id="recipient" class="form-control" placeholder="Recipient name" required>
+        </div>
+
+        <div class="col-md-4 mt-2">
+          <label for="recipient_phone" class="form-label small">Recipient phone</label>
+          <input id="recipient_phone" type="tel" class="form-control" placeholder="e.g. 07XX XXX XXX">
+        </div>
+
+        <div class="col-md-4 mt-2">
+          <label for="recipient_email" class="form-label small">Recipient email</label>
+          <input id="recipient_email" type="email" class="form-control" placeholder="e.g. recipient@example.com">
+          <small class="text-muted">If set, a PDF copy of the delivery note is emailed here.</small>
+        </div>
+
+        <div class="col-md-4 mt-2">
+          <label for="address" class="form-label small">Delivery address</label>
+          <input id="address" class="form-control" placeholder="Delivery address">
+        </div>
+
+        <div class="col-md-4 mt-2">
+          <label for="vehicle_id" class="form-label small">Vehicle</label>
+          <select id="vehicle_id" class="form-select">
+            <option value="">Select vehicle</option>
+            {% for v in vehicles or [] %}
+              <option value="{{ v.id }}">{{ v.reg_no }}{% if v.make_model %} — {{ v.make_model }}{% endif %}</option>
+            {% endfor %}
+          </select>
+          <input id="vehicle_reg_other" class="form-control form-control-sm mt-1" placeholder="Or type reg no if not listed">
+        </div>
+
+        <div class="col-md-4 mt-2">
+          <label for="driver_id" class="form-label small">Driver</label>
+          <select id="driver_id" class="form-select">
+            <option value="">Select driver</option>
+            {% for d in drivers or [] %}
+              <option value="{{ d.id }}" data-phone="{{ d.phone or '' }}">{{ d.name }}{% if d.phone %} — {{ d.phone }}{% endif %}</option>
+            {% endfor %}
+          </select>
+          <input id="driver_name_other" class="form-control form-control-sm mt-1" placeholder="Or type driver name if not listed">
+          <input id="driver_phone_other" type="tel" class="form-control form-control-sm mt-1" placeholder="Driver phone (if typed above)">
+        </div>
+
+        <div class="col-md-12 mt-2">
+          <label for="remarks" class="form-label small">Remarks</label>
+          <textarea id="remarks" class="form-control" rows="2" placeholder="Optional remarks"></textarea>
+        </div>
       </div>
     </div>
 
-    <div class="row g-2">
-      <div class="col-md-4">
-        <label class="form-label small">Delivery Note No</label>
-        <input id="delivery_no" class="form-control" placeholder="Assigned on confirm" readonly>
+    <div class="card p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <h6 class="mb-0">Items to issue</h6>
+        <div>
+          <button type="button" class="btn btn-sm btn-secondary" id="addIssueLine">+ Add line</button>
+        </div>
       </div>
 
-      <div class="col-md-4">
-        <label class="form-label small">Order / PO Ref</label>
-        <input id="order_ref" class="form-control" placeholder="Assigned on confirm" readonly>
+      <div class="row g-2 mb-1 small text-muted d-none d-md-flex">
+        <div class="col-md-4">Item SKU</div>
+        <div class="col-md-2">Qty</div>
+        <div class="col-md-3">Location</div>
+        <div class="col-md-2">Batch ID</div>
+        <div class="col-md-1"></div>
       </div>
 
-      <div class="col-md-4">
-        <label class="form-label small">Recipient name *</label>
-        <input id="recipient" class="form-control" placeholder="Recipient name" required>
-      </div>
-
-      <div class="col-md-4 mt-2">
-        <label class="form-label small">Recipient phone</label>
-        <input id="recipient_phone" type="tel" class="form-control" placeholder="e.g. 07XX XXX XXX">
-      </div>
-
-      <div class="col-md-4 mt-2">
-        <label class="form-label small">Recipient email</label>
-        <input id="recipient_email" type="email" class="form-control" placeholder="e.g. recipient@example.com">
-        <small class="text-muted">If set, a PDF copy of the delivery note is emailed here.</small>
-      </div>
-
-      <div class="col-md-4 mt-2">
-        <label class="form-label small">Delivery address</label>
-        <input id="address" class="form-control" placeholder="Delivery address">
-      </div>
-
-      <div class="col-md-4 mt-2">
-        <label class="form-label small">Vehicle</label>
-        <select id="vehicle_id" class="form-select">
-          <option value="">Select vehicle</option>
-          {% for v in vehicles %}
-            <option value="{{ v.id }}">{{ v.reg_no }}{% if v.make_model %} — {{ v.make_model }}{% endif %}</option>
-          {% endfor %}
-        </select>
-        <input id="vehicle_reg_other" class="form-control form-control-sm mt-1" placeholder="Or type reg no if not listed">
-      </div>
-
-      <div class="col-md-4 mt-2">
-        <label class="form-label small">Driver</label>
-        <select id="driver_id" class="form-select">
-          <option value="">Select driver</option>
-          {% for d in drivers %}
-            <option value="{{ d.id }}" data-phone="{{ d.phone or '' }}">{{ d.name }}{% if d.phone %} — {{ d.phone }}{% endif %}</option>
-          {% endfor %}
-        </select>
-        <input id="driver_name_other" class="form-control form-control-sm mt-1" placeholder="Or type driver name if not listed">
-        <input id="driver_phone_other" class="form-control form-control-sm mt-1" placeholder="Driver phone (if typed above)">
-      </div>
-
-      <div class="col-md-12 mt-2">
-        <label class="form-label small">Remarks</label>
-        <textarea id="remarks" class="form-control" rows="2" placeholder="Optional remarks"></textarea>
-      </div>
-    </div>
-  </div>
-
-  <div class="card p-3">
-    <div class="d-flex justify-content-between align-items-center mb-2">
-      <h6 class="mb-0">Items to issue</h6>
-      <div>
-        <button class="btn btn-sm btn-secondary" id="addIssueLine">+ Add line</button>
-      </div>
-    </div>
-
-    <form id="issueForm">
       <div id="issueLines" class="mb-3"></div>
 
       <div id="issueAlert" class="alert alert-danger d-none" role="alert"></div>
       <div id="issueSuccess" class="alert alert-success d-none" role="alert"></div>
 
-      <div class="d-flex justify-content-between">
+      <div class="d-flex justify-content-between flex-wrap gap-2">
         <div>
-          <button type="button" class="btn btn-outline-secondary" id="clearLines">Clear</button>
+          <button type="button" class="btn btn-outline-secondary" id="clearLines">Clear lines</button>
         </div>
         <div>
-          <button type="submit" class="btn btn-dark" id="confirmIssue">Confirm pick & generate delivery note</button>
+          <button type="submit" class="btn btn-dark" id="confirmIssue">Confirm pick &amp; generate delivery note</button>
         </div>
       </div>
-    </form>
-  </div>
+    </div>
+  </form>
 </div>
 
-<!-- line template -->
-<script type="text/template" id="issue-line-template">
+<!-- Line item template -->
+<template id="issue-line-template">
   <div class="row g-2 mb-2 issue-line align-items-center">
     <div class="col-12 col-md-4">
       <label class="form-label small d-md-none">Item SKU</label>
       <select class="form-select form-select-sm i_sku" name="i_sku">
-        <option value="">Select SKU</option>
-        {% for it in items %}
-          <option value="{{ it.sku }}">{{ it.sku }} — {{ it.name }}</option>
+        <option value="" data-unit="pcs">Select SKU</option>
+        {% for it in items or [] %}
+          <option value="{{ it.sku }}" data-unit="{{ it.unit or 'pcs' }}">{{ it.sku }} — {{ it.name }} ({{ it.unit or 'pcs' }})</option>
         {% endfor %}
       </select>
     </div>
@@ -115,64 +123,133 @@
       <input type="number" class="form-control form-control-sm i_qty" name="i_qty" value="1" min="1" step="1">
     </div>
 
-    <div class="col-4 col-md-3">
+    <div class="col-8 col-md-3">
       <label class="form-label small d-md-none">Location</label>
       <select class="form-select form-select-sm i_location" name="i_location">
         <option value="">Any</option>
-        {% for loc in locations %}
-          <option value="{{ loc }}">{{ loc }}</option>
+        {% for loc in locations or [] %}
+          <option value="{{ loc.id }}">{{ loc.name }}</option>
         {% endfor %}
       </select>
     </div>
 
-    <div class="col-6 col-md-2">
+    <div class="col-10 col-md-2">
       <label class="form-label small d-md-none">Batch ID</label>
       <input type="text" class="form-control form-control-sm i_batch" name="i_batch" placeholder="Batch ID (optional)">
     </div>
 
-    <div class="col-6 col-md-1 text-end">
-      <button type="button" class="btn btn-danger btn-sm remove-line" title="Remove line">×</button>
+    <div class="col-2 col-md-1 text-end">
+      <button type="button" class="btn btn-danger btn-sm remove-line" title="Remove line" aria-label="Remove line">×</button>
     </div>
   </div>
-</script>
+</template>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+  // Strip any stale submit/click listeners that a shared static/js/app.js
+  // may have attached before this page script runs.
+  (function stripForeignHandlers() {
+    const oldForm = document.getElementById('issueForm');
+    if (!oldForm) return;
+    const newForm = oldForm.cloneNode(true);
+    oldForm.parentNode.replaceChild(newForm, oldForm);
+  })();
+
+  const QUEUE_KEY = 'wms_queue';
+  const ENDPOINT = '/api/issue';
+  const DEFAULT_BTN_TEXT = 'Confirm pick & generate delivery note';
+
+  const form = document.getElementById('issueForm');
   const deliveryNoInput = document.getElementById('delivery_no');
   const orderRefInput = document.getElementById('order_ref');
-  const addBtn = document.getElementById('addIssueLine');
-  const linesContainer = document.getElementById('issueLines');
-  const template = document.getElementById('issue-line-template').innerHTML;
-  const form = document.getElementById('issueForm');
-  const alertBox = document.getElementById('issueAlert');
-  const successBox = document.getElementById('issueSuccess');
-  const clearBtn = document.getElementById('clearLines');
+  const recipientInput = document.getElementById('recipient');
+  const recipientPhoneInput = document.getElementById('recipient_phone');
+  const recipientEmailInput = document.getElementById('recipient_email');
+  const addressInput = document.getElementById('address');
+  const remarksInput = document.getElementById('remarks');
+
+  const vehicleSelect = document.getElementById('vehicle_id');
+  const vehicleRegOther = document.getElementById('vehicle_reg_other');
   const driverSelect = document.getElementById('driver_id');
+  const driverNameOther = document.getElementById('driver_name_other');
   const driverPhoneOther = document.getElementById('driver_phone_other');
 
-  // auto-fill the typed driver-phone box from the selected driver, as a convenience
-  driverSelect.addEventListener('change', function () {
-    const opt = driverSelect.options[driverSelect.selectedIndex];
-    const phone = opt ? opt.getAttribute('data-phone') : '';
-    if (phone) driverPhoneOther.value = phone;
+  const addBtn = document.getElementById('addIssueLine');
+  const clearBtn = document.getElementById('clearLines');
+  const confirmBtn = document.getElementById('confirmIssue');
+  const linesContainer = document.getElementById('issueLines');
+  const templateEl = document.getElementById('issue-line-template');
+  const alertBox = document.getElementById('issueAlert');
+  const successBox = document.getElementById('issueSuccess');
+
+  let isSubmitting = false;
+  let isConfirmed = false;
+  let isFlushingQueue = false;
+
+  // Vehicle dropdown <-> manual reg no sync
+  vehicleSelect.addEventListener('change', function () {
+    if (vehicleSelect.value) vehicleRegOther.value = '';
+  });
+  vehicleRegOther.addEventListener('input', function () {
+    if (vehicleRegOther.value.trim()) vehicleSelect.value = '';
   });
 
-  function addLine() {
-    linesContainer.insertAdjacentHTML('beforeend', template);
-    const last = linesContainer.querySelector('.issue-line:last-child .i_sku');
-    if (last) last.focus();
-  }
-  addLine();
-
-  addBtn.addEventListener('click', addLine);
-  clearBtn.addEventListener('click', () => { linesContainer.innerHTML = ''; addLine(); });
-
-  document.addEventListener('click', function (e) {
-    if (e.target && e.target.classList.contains('remove-line')) {
-      const row = e.target.closest('.issue-line');
-      if (row) row.remove();
+  // Driver dropdown <-> manual name & phone sync
+  driverSelect.addEventListener('change', function () {
+    if (driverSelect.value) {
+      driverNameOther.value = '';
+      const opt = driverSelect.options[driverSelect.selectedIndex];
+      const phone = opt ? (opt.getAttribute('data-phone') || '') : '';
+      driverPhoneOther.value = phone;
+      driverPhoneOther.dataset.autofilled = phone ? 'true' : 'false';
+    } else if (driverPhoneOther.dataset.autofilled === 'true') {
+      driverPhoneOther.value = '';
+      driverPhoneOther.dataset.autofilled = 'false';
     }
   });
+  driverNameOther.addEventListener('input', function () {
+    if (driverNameOther.value.trim()) {
+      driverSelect.value = '';
+      if (driverPhoneOther.dataset.autofilled === 'true') {
+        driverPhoneOther.value = '';
+        driverPhoneOther.dataset.autofilled = 'false';
+      }
+    }
+  });
+  driverPhoneOther.addEventListener('input', function () {
+    driverPhoneOther.dataset.autofilled = 'false';
+  });
+
+  function showAlert(message) {
+    alertBox.textContent = message;
+    alertBox.classList.remove('d-none');
+  }
+
+  function hideMessages() {
+    alertBox.classList.add('d-none');
+    alertBox.textContent = '';
+    successBox.classList.add('d-none');
+    successBox.innerHTML = '';
+  }
+
+  function setSubmitting(submitting) {
+    isSubmitting = submitting;
+    if (isConfirmed) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Delivery note confirmed';
+      return;
+    }
+    confirmBtn.disabled = submitting;
+    confirmBtn.textContent = submitting ? 'Confirming...' : DEFAULT_BTN_TEXT;
+  }
+
+  function addLine(shouldFocus = true) {
+    linesContainer.insertAdjacentHTML('beforeend', templateEl.innerHTML);
+    if (shouldFocus) {
+      const lastSku = linesContainer.querySelector('.issue-line:last-child .i_sku');
+      if (lastSku) lastSku.focus();
+    }
+  }
 
   function clearLineErrors() {
     linesContainer.querySelectorAll('.issue-line').forEach(row => {
@@ -182,134 +259,335 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
-  function showLineErrors(errors) {
+  function showLineErrors(errors, targetRows) {
     clearLineErrors();
+    if (!errors || typeof errors !== 'object') return;
+    const rows = targetRows || Array.from(linesContainer.querySelectorAll('.issue-line'));
+
     Object.keys(errors).forEach(idxStr => {
       const idx = parseInt(idxStr, 10);
-      const row = linesContainer.querySelectorAll('.issue-line')[idx];
-      if (!row) return;
+      if (Number.isNaN(idx) || !rows[idx]) return;
+
+      const row = rows[idx];
       row.classList.add('line-error');
+
+      const rawErr = errors[idxStr];
+      const messages = Array.isArray(rawErr) ? rawErr : [String(rawErr)];
+
       const el = document.createElement('div');
-      el.className = 'line-error-text small text-danger mt-1';
-      el.textContent = errors[idxStr].join('; ');
+      el.className = 'col-12 line-error-text small text-danger mt-1';
+      el.textContent = messages.join('; ');
       row.appendChild(el);
     });
   }
 
-  function getCsrfToken() {
-    const m = document.querySelector('meta[name="csrf-token"]');
-    return m ? m.getAttribute('content') : null;
+  function resetLines() {
+    linesContainer.innerHTML = '';
+    addLine(false);
+    clearLineErrors();
   }
 
-  function showResult(delivery_id, delivery_no, order_ref, emailed, recipientEmail) {
-    deliveryNoInput.value = delivery_no;
-    orderRefInput.value = order_ref;
+  function resetEntireForm() {
+    isConfirmed = false;
+    form.reset();
+    deliveryNoInput.value = '';
+    orderRefInput.value = '';
+    driverPhoneOther.dataset.autofilled = 'false';
+    hideMessages();
+    resetLines();
+    setSubmitting(false);
+    recipientInput.focus();
+  }
 
+  addLine(false);
+
+  addBtn.addEventListener('click', () => addLine(true));
+
+  clearBtn.addEventListener('click', function () {
+    if (isConfirmed) {
+      resetEntireForm();
+    } else {
+      alertBox.classList.add('d-none');
+      resetLines();
+    }
+  });
+
+  linesContainer.addEventListener('click', function (e) {
+    const removeBtn = e.target.closest('.remove-line');
+    if (!removeBtn) return;
+    const row = removeBtn.closest('.issue-line');
+    if (!row) return;
+    row.remove();
+    if (!linesContainer.querySelector('.issue-line')) {
+      addLine(false);
+    }
+  });
+
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : null;
+  }
+
+  function buildHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const csrf = getCsrfToken();
+    if (csrf) headers['X-CSRFToken'] = csrf;
+    return headers;
+  }
+
+  function isValidEmail(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+  }
+
+  // Safe localStorage queue helpers
+  function readQueue() {
+    try {
+      const raw = localStorage.getItem(QUEUE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveQueue(queue) {
+    try {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function removeQueuedItem(target) {
+    const latest = readQueue();
+    const updated = latest.filter(entry => {
+      if (!entry) return false;
+      if (target.id) return entry.id !== target.id;
+      if (target.ts !== undefined) return entry.ts !== target.ts;
+      return false;
+    });
+    saveQueue(updated);
+  }
+
+  function showResult(deliveryId, deliveryNo, orderRef, pdfGenerated, emailed, recipientEmail) {
+    deliveryNoInput.value = deliveryNo || '';
+    orderRefInput.value = orderRef || '';
+
+    isConfirmed = true;
+    setSubmitting(false);
+
+    alertBox.classList.add('d-none');
     successBox.innerHTML = '';
     successBox.classList.remove('d-none');
-    alertBox.classList.add('d-none');
+
+    let text = 'Delivery note ' + (deliveryNo || '') + ' confirmed and stock updated.';
+    if (recipientEmail) {
+      text += emailed
+        ? ' A PDF copy is being emailed to ' + recipientEmail + '.'
+        : ' No email was sent (check SMTP settings or PDF generation logs).';
+    }
 
     const msg = document.createElement('div');
-    msg.textContent = 'Delivery note ' + delivery_no + ' confirmed and stock updated.' +
-      (emailed ? (' A PDF copy is being emailed to ' + recipientEmail + '.') : '');
+    msg.textContent = text;
     successBox.appendChild(msg);
 
     const btnRow = document.createElement('div');
-    btnRow.className = 'mt-2 d-flex gap-2';
+    btnRow.className = 'mt-2 d-flex flex-wrap gap-2';
 
-    const printBtn = document.createElement('a');
-    printBtn.href = '/delivery/' + encodeURIComponent(delivery_no);
-    printBtn.target = '_blank';
-    printBtn.className = 'btn btn-sm btn-outline-dark';
-    printBtn.textContent = 'Print delivery note';
-    btnRow.appendChild(printBtn);
+    if (deliveryNo) {
+      const printBtn = document.createElement('a');
+      printBtn.href = '/delivery/' + encodeURIComponent(deliveryNo);
+      printBtn.target = '_blank';
+      printBtn.rel = 'noopener';
+      printBtn.className = 'btn btn-sm btn-outline-dark';
+      printBtn.textContent = 'Print delivery note';
+      btnRow.appendChild(printBtn);
+    }
 
-    const pdfBtn = document.createElement('a');
-    pdfBtn.href = '/issue/' + delivery_id + '/pdf';
-    pdfBtn.target = '_blank';
-    pdfBtn.className = 'btn btn-sm btn-outline-primary';
-    pdfBtn.textContent = 'Download PDF';
-    btnRow.appendChild(pdfBtn);
+    if (pdfGenerated && deliveryId !== null && deliveryId !== undefined && deliveryId !== '') {
+      const pdfBtn = document.createElement('a');
+      pdfBtn.href = '/issue/' + encodeURIComponent(deliveryId) + '/pdf';
+      pdfBtn.target = '_blank';
+      pdfBtn.rel = 'noopener';
+      pdfBtn.className = 'btn btn-sm btn-outline-primary';
+      pdfBtn.textContent = 'Download PDF';
+      btnRow.appendChild(pdfBtn);
+    }
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.className = 'btn btn-sm btn-outline-success';
+    newBtn.textContent = 'New delivery note';
+    newBtn.addEventListener('click', resetEntireForm);
+    btnRow.appendChild(newBtn);
 
     successBox.appendChild(btnRow);
   }
 
   form.addEventListener('submit', async function (e) {
     e.preventDefault();
-    alertBox.classList.add('d-none');
-    successBox.classList.add('d-none');
+    e.stopImmediatePropagation();
+    if (isSubmitting || isConfirmed) return;
+
+    hideMessages();
     clearLineErrors();
 
-    const recipient = document.getElementById('recipient').value.trim();
-    const recipient_phone = document.getElementById('recipient_phone').value.trim();
-    const recipient_email = document.getElementById('recipient_email').value.trim();
-    const address = document.getElementById('address').value.trim();
-    const remarks = document.getElementById('remarks').value.trim();
+    const recipient = recipientInput.value.trim();
+    const recipient_phone = recipientPhoneInput.value.trim();
+    const recipient_email = recipientEmailInput.value.trim();
+    const address = addressInput.value.trim();
+    const remarks = remarksInput.value.trim();
 
-    const vehicle_id = document.getElementById('vehicle_id').value || null;
-    const vehicle_reg = document.getElementById('vehicle_reg_other').value.trim();
+    const vehicle_id = vehicleSelect.value || null;
+    const vehicle_reg = vehicleRegOther.value.trim();
     const driver_id = driverSelect.value || null;
-    const driver_name = document.getElementById('driver_name_other').value.trim();
+    const driver_name = driverNameOther.value.trim();
     const driver_phone = driverPhoneOther.value.trim();
 
     if (!recipient) {
-      alertBox.textContent = 'Recipient name is required.';
-      alertBox.classList.remove('d-none');
+      showAlert('Recipient name is required.');
+      recipientInput.focus();
       return;
     }
 
-    const lines = Array.from(linesContainer.querySelectorAll('.issue-line')).map(row => ({
-      sku: (row.querySelector('.i_sku') || {}).value || '',
-      qty: parseInt((row.querySelector('.i_qty') || {}).value || 0, 10) || 0,
-      location: (row.querySelector('.i_location') || {}).value || '',
-      batch_id: (row.querySelector('.i_batch') || {}).value || '',
-    }));
+    if (recipient_email && !isValidEmail(recipient_email)) {
+      showAlert('Please enter a valid recipient email address.');
+      recipientEmailInput.focus();
+      return;
+    }
 
-    if (!lines.some(l => l.sku && l.qty > 0)) {
-      alertBox.textContent = 'Add at least one valid line with SKU and quantity.';
-      alertBox.classList.remove('d-none');
+    const allRows = Array.from(linesContainer.querySelectorAll('.issue-line'));
+    const activeEntries = [];
+    const clientLineErrors = {};
+
+    allRows.forEach(row => {
+      const skuEl = row.querySelector('.i_sku');
+      const qtyEl = row.querySelector('.i_qty');
+      const locEl = row.querySelector('.i_location');
+      const batchEl = row.querySelector('.i_batch');
+
+      const sku = skuEl ? skuEl.value.trim() : '';
+      const selectedOpt = skuEl && skuEl.selectedIndex >= 0 ? skuEl.options[skuEl.selectedIndex] : null;
+      const unit = selectedOpt ? (selectedOpt.getAttribute('data-unit') || 'pcs') : 'pcs';
+      const rawQty = qtyEl ? qtyEl.value.trim() : '';
+      const locVal = locEl ? locEl.value.trim() : '';
+      const batch_no = batchEl ? batchEl.value.trim() : '';
+
+      // Skip completely untouched blank rows
+      if (!sku && !locVal && !batch_no && (rawQty === '' || rawQty === '1')) {
+        return;
+      }
+
+      const entryIndex = activeEntries.length;
+      const qtyNum = Number(rawQty);
+      const rowErrs = [];
+
+      if (!sku) {
+        rowErrs.push('Please select a SKU');
+      }
+      if (!/^\d+$/.test(rawQty) || !Number.isSafeInteger(qtyNum) || qtyNum < 1) {
+        rowErrs.push('Quantity must be a whole number of at least 1');
+      }
+
+      if (rowErrs.length > 0) {
+        clientLineErrors[entryIndex] = rowErrs;
+      }
+
+      activeEntries.push({
+        row,
+        data: {
+          sku,
+          qty: qtyNum,
+          unit,
+          location_id: locVal ? parseInt(locVal, 10) : null,
+          batch_no
+        }
+      });
+    });
+
+    if (activeEntries.length === 0) {
+      showAlert('Add at least one valid line with SKU and quantity.');
+      return;
+    }
+
+    const activeRows = activeEntries.map(entry => entry.row);
+    if (Object.keys(clientLineErrors).length > 0) {
+      showLineErrors(clientLineErrors, activeRows);
+      showAlert('Please fix the highlighted item lines before confirming.');
       return;
     }
 
     const payload = {
-      recipient, recipient_phone, recipient_email, address, remarks,
-      vehicle_id, vehicle_reg, driver_id, driver_name, driver_phone,
-      lines
+      recipient,
+      recipient_phone,
+      recipient_email,
+      address,
+      remarks,
+      vehicle_id,
+      vehicle_reg,
+      driver_id,
+      driver_name,
+      driver_phone,
+      lines: activeEntries.map(entry => entry.data)
     };
 
     if (!navigator.onLine) {
-      const q = JSON.parse(localStorage.getItem('wms_queue') || '[]');
-      q.push({ action: 'issue', payload, ts: Date.now() });
-      localStorage.setItem('wms_queue', JSON.stringify(q));
-      alert('Offline: request queued. It will submit automatically once you are back online.');
-      form.reset();
-      linesContainer.innerHTML = '';
-      addLine();
+      const q = readQueue();
+      q.push({
+        id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        action: 'issue',
+        payload,
+        ts: Date.now()
+      });
+      if (!saveQueue(q)) {
+        showAlert('You are offline and browser storage is unavailable. Please reconnect and try again.');
+        return;
+      }
+      resetEntireForm();
+      successBox.textContent = 'Offline: delivery note queued and will submit automatically once you are back online.';
+      successBox.classList.remove('d-none');
       return;
     }
 
+    setSubmitting(true);
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      const csrf = getCsrfToken();
-      if (csrf) headers['X-CSRFToken'] = csrf;
+      const res = await fetch(ENDPOINT, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: buildHeaders(),
+        body: JSON.stringify(payload)
+      });
 
-      const res = await fetch('/api/issue', { method: 'POST', headers, body: JSON.stringify(payload) });
-      const j = await res.json().catch(() => ({ status: 'error', message: 'Invalid server response' }));
+      const raw = await res.text();
+      let j;
+      try {
+        j = JSON.parse(raw);
+      } catch (parseErr) {
+        throw new Error(`Server returned ${res.status} ${res.statusText} (not JSON) from ${ENDPOINT}.`);
+      }
 
       if (res.ok && j.status === 'ok') {
-        showResult(j.delivery_id, j.delivery_no, j.order_ref, j.email_queued, recipient_email);
+        showResult(
+          j.delivery_id,
+          j.delivery_no,
+          j.order_ref,
+          Boolean(j.pdf_generated),
+          Boolean(j.email_queued),
+          recipient_email
+        );
       } else if (res.status === 400 && j.errors) {
-        showLineErrors(j.errors);
-        alertBox.textContent = j.message || 'Validation errors on some lines';
-        alertBox.classList.remove('d-none');
+        showLineErrors(j.errors, activeRows);
+        showAlert(j.message || 'Validation errors on some lines.');
       } else {
-        alertBox.textContent = j.message || 'Failed to create delivery note';
-        alertBox.classList.remove('d-none');
+        showAlert(j.message || 'Failed to create delivery note.');
       }
     } catch (err) {
-      console.error(err);
-      alertBox.textContent = 'Network error while confirming the delivery.';
-      alertBox.classList.remove('d-none');
+      console.error('[issue.html] submit failed:', err);
+      showAlert('Network error while confirming the delivery. Please check your delivery list before retrying.');
+    } finally {
+      if (!isConfirmed) setSubmitting(false);
     }
   });
 
@@ -317,40 +595,61 @@ document.addEventListener('DOMContentLoaded', function () {
   // Background sync: flush wms_queue when online
   // -------------------------
   async function flushQueue() {
-    const qRaw = localStorage.getItem('wms_queue');
-    if (!qRaw) return;
-    let queue;
-    try { queue = JSON.parse(qRaw) || []; } catch (e) { localStorage.removeItem('wms_queue'); return; }
-    if (!queue.length) return;
+    if (isFlushingQueue || !navigator.onLine) return;
 
-    for (let i = 0; i < queue.length; i++) {
-      const item = queue[i];
-      if (!item || !item.action || !item.payload) continue;
-      try {
-        const headers = { 'Content-Type': 'application/json' };
-        const csrf = getCsrfToken();
-        if (csrf) headers['X-CSRFToken'] = csrf;
+    const snapshot = readQueue();
+    if (!snapshot.length) return;
 
-        if (item.action === 'issue') {
-          const res = await fetch('/api/issue', { method: 'POST', headers, body: JSON.stringify(item.payload) });
+    isFlushingQueue = true;
+    const syncedNos = [];
+    const failedMsgs = [];
+
+    try {
+      for (const item of snapshot) {
+        if (!item || item.action !== 'issue' || !item.payload) {
+          removeQueuedItem(item || {});
+          continue;
+        }
+
+        try {
+          const res = await fetch(ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: buildHeaders(),
+            body: JSON.stringify(item.payload)
+          });
           const j = await res.json().catch(() => ({ status: 'error' }));
+
           if (res.ok && j.status === 'ok') {
-            queue.splice(i, 1); i--; localStorage.setItem('wms_queue', JSON.stringify(queue));
+            removeQueuedItem(item);
+            if (j.delivery_no) syncedNos.push(j.delivery_no);
             console.info('Flushed queued issue:', j.delivery_no);
           } else if (res.status === 400 && j.errors) {
-            queue.splice(i, 1); i--; localStorage.setItem('wms_queue', JSON.stringify(queue));
+            removeQueuedItem(item);
+            failedMsgs.push(
+              (item.payload.recipient || 'Unknown recipient') +
+              ': ' + (j.message || 'validation errors')
+            );
             console.warn('Queued issue had validation errors and was removed', j);
           } else {
             console.warn('Server rejected queued item, will retry later', j);
             break;
           }
-        } else {
-          queue.splice(i, 1); i--; localStorage.setItem('wms_queue', JSON.stringify(queue));
+        } catch (err) {
+          console.error('Failed to flush queue item, will retry later', err);
+          break;
         }
-      } catch (err) {
-        console.error('Failed to flush queue item, will retry later', err);
-        break;
       }
+    } finally {
+      isFlushingQueue = false;
+    }
+
+    if (syncedNos.length > 0 && successBox.classList.contains('d-none')) {
+      successBox.textContent = 'Offline queue synced: ' + syncedNos.join(', ') + '.';
+      successBox.classList.remove('d-none');
+    }
+    if (failedMsgs.length > 0) {
+      showAlert('A queued delivery note failed validation and was skipped — ' + failedMsgs.join('; '));
     }
   }
 
@@ -360,7 +659,14 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 <style>
-.issue-line.line-error { background: #fff6f6; border-left: 4px solid #e55353; padding-left: .5rem; }
-.line-error-text { display: block; }
+.issue-line.line-error {
+  background: #fff6f6;
+  border-left: 4px solid #e55353;
+  padding-left: 0.5rem;
+  border-radius: 0.25rem;
+}
+.line-error-text {
+  display: block;
+}
 </style>
 {% endblock %}

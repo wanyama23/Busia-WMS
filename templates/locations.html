@@ -1,434 +1,1322 @@
 {% extends "layout.html" %}
+{% block title %}Locations — Bin & rack mapping{% endblock %}
+
 {% block content %}
-<div class="container-fluid">
-  <div class="d-flex justify-content-between align-items-center mb-3">
+<div class="container-fluid py-2 locations-page">
+
+  <!-- Page Header -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
-      <h5 class="mb-0">Locations</h5>
-      <small class="text-muted">Bin / rack mapping</small>
+      <h4 class="mb-0 fw-bold loc-title">Locations &amp; Bins</h4>
+      <small class="text-muted">Bin / rack mapping, capacity utilization, and live stock placement</small>
     </div>
-    <div>
-      <button class="btn btn-sm btn-primary" id="newLocationBtn" type="button">+ New</button>
-      <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('export_locations') }}">Export CSV</a>
+
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      <a id="exportLocationsBtn"
+         class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+         href="{{ url_for('export_locations',
+                          q=filters.q or None,
+                          type=filters.type or None,
+                          usage=filters.usage or None,
+                          sort=(filters.sort if filters and filters.sort != 'name' else None)) }}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>Export CSV</span>
+      </a>
+
+      <button class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1 fw-semibold" id="newLocationBtn" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>New location</span>
+      </button>
     </div>
   </div>
 
-  <div id="locationsGrid" class="row g-3">
-    {% if locations %}
-      {% for loc in locations %}
-        <div class="col-6 col-md-4 col-lg-3" data-code="{{ loc.code }}">
-          <div class="card p-3 h-100">
-            <div class="d-flex justify-content-between align-items-start">
-              <div>
-                <div class="fw-bold">{{ loc.name }}</div>
-                <div class="small text-muted">{{ loc.code }} · {{ loc.type or 'Storage' }}</div>
-              </div>
-              <div class="text-end">
-                <div class="badge bg-light text-dark">Cap: {{ loc.capacity or 0 }}</div>
-              </div>
-            </div>
+  <!-- Live toast banner -->
+  <div id="locationsToast" class="alert alert-success alert-dismissible fade show py-2 px-3 small d-none mb-3" role="status">
+    <span id="locationsToastText"></span>
+    <button type="button" class="btn-close py-2" aria-label="Close" id="locationsToastClose"></button>
+  </div>
 
-            {% if loc.description %}
-              <div class="mt-2 small text-muted">{{ loc.description }}</div>
-            {% endif %}
-
-            <div class="mt-3 d-flex gap-2">
-              <button class="btn btn-sm btn-outline-primary edit-location" type="button" data-code="{{ loc.code }}">Edit</button>
-              <button class="btn btn-sm btn-outline-danger delete-location" type="button" data-code="{{ loc.code }}">Delete</button>
+  <!-- KPI Summary Row -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card loc-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Locations</div>
+            <div class="kpi-value" id="locStatTotal">{{ stats.total_locations if stats else 0 }}</div>
+            <div class="kpi-sub" id="locStatTotalSub">
+              {% if stats and stats.total_all != stats.total_locations %}
+                of {{ stats.total_all }} total
+              {% else %}
+                Configured bins
+              {% endif %}
             </div>
           </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
+            </svg>
+          </div>
         </div>
-      {% endfor %}
-    {% else %}
-      <div class="col-12">
-        <div class="alert alert-info mb-0">No locations defined yet.</div>
       </div>
-    {% endif %}
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card loc-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Total capacity</div>
+            <div class="kpi-value" id="locStatCapacity">{{ stats.total_capacity_display if stats else '0' }}</div>
+            <div class="kpi-sub" id="locStatCapSub">{{ stats.rated_count if stats else 0 }} with limit set</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <line x1="3" y1="9" x2="21" y2="9"></line>
+              <line x1="9" y1="21" x2="9" y2="9"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card loc-card kpi-card kpi-emerald h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Units stored</div>
+            <div class="kpi-value text-success" id="locStatUnits">{{ stats.total_units_display if stats else '0' }}</div>
+            <div class="kpi-sub" id="locStatUtilSub">
+              {% if stats and stats.overall_util_pct is not none %}
+                {{ stats.overall_util_pct }}% of rated capacity
+              {% else %}
+                No capacity limits set
+              {% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card loc-card kpi-card kpi-amber h-100 border-0 shadow-sm {% if stats and stats.alert_count > 0 %}has-alert{% endif %}" id="locAlertKpiCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active bins</div>
+            <div class="kpi-value {% if stats and stats.alert_count > 0 %}text-warning-emphasis{% else %}text-dark{% endif %}" id="locStatOccupied">
+              {{ stats.occupied_count if stats else 0 }}
+            </div>
+            <div class="kpi-sub" id="locStatActiveSub">
+              {% if stats and stats.alert_count > 0 %}
+                {{ stats.alert_count }} near/over limit &middot; {{ stats.empty_count }} empty
+              {% else %}
+                {{ stats.empty_count if stats else 0 }} empty
+              {% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-amber" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+              <path d="M2 17l10 5 10-5"></path>
+              <path d="M2 12l10 5 10-5"></path>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Filter Toolbar -->
+  <form id="locationsFilterForm" class="card loc-card border-0 shadow-sm p-3 mb-3" method="get" action="{{ url_for('locations') }}">
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-lg-4">
+        <label for="locSearch" class="form-label small text-muted mb-1">Search</label>
+        <div class="input-group input-group-sm">
+          <span class="input-group-text bg-white text-muted border-end-0">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+          </span>
+          <input id="locSearch" name="q" type="text" class="form-control border-start-0"
+                 placeholder="Search code, name, type, or notes..."
+                 value="{{ filters.q if filters else '' }}" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="locTypeFilter" class="form-label small text-muted mb-1">Type</label>
+        <select id="locTypeFilter" name="type" class="form-select form-select-sm">
+          <option value="">All types</option>
+          {% for t in location_types or [] %}
+            <option value="{{ t.name }}" {% if filters and filters.type and filters.type.lower() == t.name.lower() %}selected{% endif %}>
+              {{ t.name }}{% if t.count %} ({{ t.count }}){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="locUsageFilter" class="form-label small text-muted mb-1">Usage</label>
+        <select id="locUsageFilter" name="usage" class="form-select form-select-sm">
+          <option value="">All statuses</option>
+          <option value="occupied" {% if filters and filters.usage == 'occupied' %}selected{% endif %}>Occupied</option>
+          <option value="empty" {% if filters and filters.usage == 'empty' %}selected{% endif %}>Empty</option>
+          <option value="alert" {% if filters and filters.usage == 'alert' %}selected{% endif %}>Near / Over limit</option>
+          <option value="unrated" {% if filters and filters.usage == 'unrated' %}selected{% endif %}>No limit set</option>
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="locSortFilter" class="form-label small text-muted mb-1">Sort by</label>
+        <select id="locSortFilter" name="sort" class="form-select form-select-sm">
+          <option value="name" {% if not filters or filters.sort == 'name' %}selected{% endif %}>Name (A–Z)</option>
+          <option value="code" {% if filters and filters.sort == 'code' %}selected{% endif %}>Code (A–Z)</option>
+          <option value="capacity_desc" {% if filters and filters.sort == 'capacity_desc' %}selected{% endif %}>Capacity (High → Low)</option>
+          <option value="stock_desc" {% if filters and filters.sort == 'stock_desc' %}selected{% endif %}>Most stocked</option>
+          <option value="util_desc" {% if filters and filters.sort == 'util_desc' %}selected{% endif %}>Utilization %</option>
+          <option value="active_desc" {% if filters and filters.sort == 'active_desc' %}selected{% endif %}>Most active</option>
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2 d-flex gap-1">
+        <button type="submit" class="btn btn-sm btn-primary flex-grow-1">Apply</button>
+        <button type="button" id="clearLocFilters" class="btn btn-sm btn-outline-secondary">Clear</button>
+        <div class="btn-group btn-group-sm" role="group" aria-label="View mode">
+          <button type="button" class="btn btn-outline-secondary view-btn active" id="locViewGridBtn" title="Grid view" aria-label="Grid view">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+          </button>
+          <button type="button" class="btn btn-outline-secondary view-btn" id="locViewTableBtn" title="Table view" aria-label="Table view">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  <!-- Empty DB State -->
+  <div id="locationsEmptyState" class="card loc-card border-0 shadow-sm p-5 text-center {% if all_locations %}d-none{% endif %}">
+    <div class="fw-semibold text-dark mb-1">No locations defined yet</div>
+    <div class="small text-muted mb-3">Create storage bins, receiving bays, or dispatch zones to track stock placement.</div>
+    <div>
+      <button type="button" class="btn btn-sm btn-primary" id="emptyNewLocationBtn">+ Create first location</button>
+    </div>
+  </div>
+
+  <!-- No Filter Match State -->
+  <div id="locationsNoMatchState" class="card loc-card border-0 shadow-sm p-4 text-center text-muted small {% if not all_locations or locations %}d-none{% endif %}">
+    No locations match the selected filters. <a href="{{ url_for('locations') }}" class="text-decoration-none" id="resetFilterLink">Clear filters</a>
+  </div>
+
+  <!-- Grid View -->
+  <div id="locationsGridView" class="{% if not locations %}d-none{% endif %}">
+    <div id="locationsGrid" class="row g-3"></div>
+  </div>
+
+  <!-- Table View -->
+  <div id="locationsTableView" class="card loc-card border-0 shadow-sm overflow-hidden d-none">
+    <div class="table-responsive">
+      <table class="table table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr class="small text-muted text-uppercase">
+            <th class="ps-3">Location / Code</th>
+            <th>Type</th>
+            <th class="text-end">Stored</th>
+            <th class="text-end">Capacity</th>
+            <th style="min-width:130px;">Utilization</th>
+            <th class="text-center">SKUs</th>
+            <th class="text-center">Moves</th>
+            <th class="text-end pe-3">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="locationsTableBody"></tbody>
+      </table>
+    </div>
   </div>
 </div>
 
-<!-- New/Edit location modal (Bootstrap 5 markup) -->
-<div class="modal fade" id="locationModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <form id="locationForm" class="needs-validation" novalidate>
-        <div class="modal-header">
-          <h6 class="modal-title" id="locationModalTitle">New location</h6>
+<!-- Create / Edit Location Modal -->
+<div class="modal fade" id="locationModal" tabindex="-1" aria-labelledby="locationModalTitle" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow overflow-hidden" style="border-radius: 0.85rem;">
+      <div style="height: 4px; background: linear-gradient(90deg, #4f46e5, #0ea5e9);"></div>
+      <form id="locationForm" novalidate>
+        <div class="modal-header border-bottom">
+          <div>
+            <h6 class="modal-title fw-bold mb-0" id="locationModalTitle">New location</h6>
+            <small class="text-muted">Define a bin, rack, bay, or zone code</small>
+          </div>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
 
         <div class="modal-body">
-          <input type="hidden" id="loc_original_code" value="">
+          <div class="row g-3">
+            <div class="col-12 col-sm-5">
+              <label for="loc_code" class="form-label small fw-medium mb-1">Code <span class="text-muted fw-normal">(optional)</span></label>
+              <input id="loc_code" name="code" class="form-control font-monospace" placeholder="e.g. A-01-01" maxlength="40">
+              <div class="form-text small">Leave blank to auto-generate.</div>
+            </div>
 
-          <div class="mb-2">
-            <label for="loc_code" class="form-label small">Code (optional)</label>
-            <input id="loc_code" name="code" class="form-control" placeholder="e.g. A-01-01">
-            <div class="form-text small">Leave empty to auto-generate a unique code.</div>
+            <div class="col-12 col-sm-7">
+              <label for="loc_name" class="form-label small fw-medium mb-1">Name *</label>
+              <input id="loc_name" name="name" class="form-control" placeholder="e.g. Cold Room Rack A" required maxlength="100">
+            </div>
+
+            <div class="col-12 col-sm-6">
+              <label for="loc_type" class="form-label small fw-medium mb-1">Type</label>
+              <select id="loc_type" name="type" class="form-select">
+                <option value="Storage">Storage</option>
+                <option value="Receiving">Receiving</option>
+                <option value="Picking">Picking</option>
+                <option value="Dispatch">Dispatch</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+
+            <div class="col-12 col-sm-6">
+              <label for="loc_capacity" class="form-label small fw-medium mb-1">Capacity <span class="text-muted fw-normal">(units)</span></label>
+              <input id="loc_capacity" name="capacity" type="number" class="form-control" value="0" min="0" step="1">
+              <div class="form-text small">Set 0 for no capacity limit.</div>
+            </div>
+
+            <div class="col-12">
+              <label for="loc_description" class="form-label small fw-medium mb-1">Description <span class="text-muted fw-normal">(optional)</span></label>
+              <textarea id="loc_description" name="description" class="form-control" rows="2" placeholder="Aisle notes, temperature zone, or handling rules..."></textarea>
+            </div>
           </div>
 
-          <div class="mb-2">
-            <label for="loc_name" class="form-label small">Name *</label>
-            <input id="loc_name" name="name" class="form-control" placeholder="Receiving Bay" required>
-            <div class="invalid-feedback">Name is required.</div>
-          </div>
-
-          <div class="mb-2">
-            <label for="loc_type" class="form-label small">Type</label>
-            <select id="loc_type" name="type" class="form-select">
-              <option value="Storage">Storage</option>
-              <option value="Receiving">Receiving</option>
-              <option value="Picking">Picking</option>
-              <option value="Dispatch">Dispatch</option>
-              <option value="Other">Other</option>
-            </select>
-          </div>
-
-          <div class="mb-2">
-            <label for="loc_capacity" class="form-label small">Capacity</label>
-            <input id="loc_capacity" name="capacity" type="number" class="form-control" value="0" min="0">
-          </div>
-
-          <div class="mb-2">
-            <label for="loc_description" class="form-label small">Description</label>
-            <textarea id="loc_description" name="description" class="form-control" rows="2" placeholder="Optional description"></textarea>
-          </div>
-
-          <div id="locFormAlert" class="alert alert-danger d-none" role="alert" aria-live="polite"></div>
+          <div id="locFormAlert" class="alert alert-danger py-2 px-3 small d-none mt-3 mb-0" role="alert" aria-live="polite"></div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="saveLocation">Save</button>
+        <div class="modal-footer bg-light border-top">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary px-4 fw-semibold" id="saveLocationBtn">Save location</button>
         </div>
       </form>
     </div>
   </div>
 </div>
 
-<!-- Delete confirmation modal -->
-<div class="modal fade" id="confirmDeleteModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-sm">
-    <div class="modal-content p-3">
-      <div class="modal-body">
-        <p class="mb-2">Are you sure you want to delete this location?</p>
-        <div id="deleteInfo" class="small text-muted mb-2"></div>
-        <div id="deleteAlert" class="alert alert-danger d-none" role="alert"></div>
+<!-- Delete Confirmation Modal -->
+<div class="modal fade" id="confirmDeleteModal" tabindex="-1" aria-labelledby="deleteModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content border-0 shadow overflow-hidden" style="border-radius: 0.85rem;">
+      <div style="height: 4px; background: #ef4444;"></div>
+      <div class="modal-body p-4">
+        <h6 class="fw-bold mb-2" id="deleteModalLabel">Delete location?</h6>
+        <div id="deleteInfo" class="small text-muted mb-3"></div>
+        <div id="deleteAlert" class="alert alert-danger py-2 px-3 small d-none mb-3" role="alert"></div>
         <div class="d-flex justify-content-end gap-2">
-          <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button id="confirmDeleteBtn" class="btn btn-sm btn-danger">Delete</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" id="confirmDeleteBtn" class="btn btn-sm btn-danger px-3 fw-semibold">Delete</button>
         </div>
       </div>
     </div>
   </div>
 </div>
 
+<!-- Bin Stock Contents Modal -->
+<div class="modal fade" id="locationStockModal" tabindex="-1" aria-labelledby="stockModalTitle" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+    <div class="modal-content border-0 shadow overflow-hidden" style="border-radius: 0.85rem;">
+      <div style="height: 4px; background: linear-gradient(90deg, #10b981, #0ea5e9);"></div>
+      <div class="modal-header border-bottom">
+        <div>
+          <h6 class="modal-title fw-bold mb-0" id="stockModalTitle">Bin Contents</h6>
+          <small class="text-muted" id="stockModalSubtitle"></small>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-3">
+        <div id="stockModalLoading" class="text-center py-4 text-muted small">
+          <div class="spinner-border spinner-border-sm me-2" role="status"></div>Loading stock balances...
+        </div>
+        <div id="stockModalError" class="alert alert-danger py-2 px-3 small d-none mb-0"></div>
+        <div id="stockModalBody" class="d-none">
+          <div class="d-flex flex-wrap gap-2 mb-3" id="stockModalSummary"></div>
+
+          <h6 class="small text-uppercase fw-bold text-muted mb-2">Items currently stored</h6>
+          <div class="table-responsive border rounded-3 mb-3">
+            <table class="table table-sm table-hover align-middle mb-0">
+              <thead class="table-light">
+                <tr class="small text-muted">
+                  <th class="ps-3">Item / SKU</th>
+                  <th>Category</th>
+                  <th class="text-end pe-3">Quantity</th>
+                </tr>
+              </thead>
+              <tbody id="stockItemsBody"></tbody>
+            </table>
+          </div>
+
+          <h6 class="small text-uppercase fw-bold text-muted mb-2">Recent activity</h6>
+          <div class="list-group list-group-flush border rounded-3" id="stockRecentList"></div>
+        </div>
+      </div>
+      <div class="modal-footer bg-light border-top">
+        <a id="stockModalLedgerLink" href="#" class="btn btn-sm btn-outline-secondary d-none">View in ledger &rarr;</a>
+        <button type="button" class="btn btn-sm btn-primary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script id="locations-data-seed" type="application/json">{{ {
+  'locations': all_locations or [],
+  'filters': filters or {},
+  'defaultTypes': ['Storage', 'Receiving', 'Picking', 'Dispatch', 'Other'],
+}|tojson }}</script>
+
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+  // Strip any stale handlers a global app.js might have attached
+  (function stripForeignHandlers() {
+    const oldForm = document.getElementById('locationForm');
+    if (!oldForm) return;
+    const newForm = oldForm.cloneNode(true);
+    oldForm.parentNode.replaceChild(newForm, oldForm);
+  })();
+
+  const ROUTES = {
+    apiLocations: {{ url_for('api_create_location')|tojson }},
+    exportBase: {{ url_for('export_locations')|tojson }},
+    itemBase: {{ (url_for('item_detail', sku='__SKU__') if endpoint_exists('item_detail') else '')|tojson }},
+    ledgerUrl: {{ (url_for('ledger') if endpoint_exists('ledger') else '')|tojson }},
+  };
+
+  let seed = { locations: [], filters: {}, defaultTypes: ['Storage', 'Receiving', 'Picking', 'Dispatch', 'Other'] };
+  try {
+    seed = JSON.parse(document.getElementById('locations-data-seed').textContent || '{}');
+  } catch (e) {}
+
+  // In-memory source of truth keyed by exact code
+  const locationsMap = new Map();
+  (seed.locations || []).forEach(loc => {
+    if (loc && loc.code) locationsMap.set(loc.code, loc);
+  });
+
+  const VIEW_KEY = 'wms_locations_view_mode';
+  const CODE_RE = /^[A-Za-z0-9_.-]+$/;
+
+  // DOM references
+  const filterForm = document.getElementById('locationsFilterForm');
+  const searchInput = document.getElementById('locSearch');
+  const typeSelect = document.getElementById('locTypeFilter');
+  const usageSelect = document.getElementById('locUsageFilter');
+  const sortSelect = document.getElementById('locSortFilter');
+  const clearBtn = document.getElementById('clearLocFilters');
+  const resetFilterLink = document.getElementById('resetFilterLink');
+  const exportBtn = document.getElementById('exportLocationsBtn');
+
+  const gridView = document.getElementById('locationsGridView');
+  const tableView = document.getElementById('locationsTableView');
+  const grid = document.getElementById('locationsGrid');
+  const tableBody = document.getElementById('locationsTableBody');
+  const emptyState = document.getElementById('locationsEmptyState');
+  const noMatchState = document.getElementById('locationsNoMatchState');
+  const viewGridBtn = document.getElementById('locViewGridBtn');
+  const viewTableBtn = document.getElementById('locViewTableBtn');
+
+  const toastEl = document.getElementById('locationsToast');
+  const toastText = document.getElementById('locationsToastText');
+  const toastClose = document.getElementById('locationsToastClose');
+
   const newBtn = document.getElementById('newLocationBtn');
+  const emptyNewBtn = document.getElementById('emptyNewLocationBtn');
   const modalEl = document.getElementById('locationModal');
   const form = document.getElementById('locationForm');
-  const saveBtn = document.getElementById('saveLocation');
-  const alertBox = document.getElementById('locFormAlert');
-  const grid = document.getElementById('locationsGrid');
   const modalTitle = document.getElementById('locationModalTitle');
-  const originalCodeInput = document.getElementById('loc_original_code');
+  const codeInput = document.getElementById('loc_code');
+  const nameInput = document.getElementById('loc_name');
+  const typeInput = document.getElementById('loc_type');
+  const capInput = document.getElementById('loc_capacity');
+  const descInput = document.getElementById('loc_description');
+  const alertBox = document.getElementById('locFormAlert');
+  const saveBtn = document.getElementById('saveLocationBtn');
 
-  const deleteModalEl = document.getElementById('confirmDeleteModal');
-  const deleteInfo = document.getElementById('deleteInfo');
-  const deleteAlert = document.getElementById('deleteAlert');
-  const confirmDeleteBtn = document.getElementById('confirmDeleteBtn');
+  const delModalEl = document.getElementById('confirmDeleteModal');
+  const delInfo = document.getElementById('deleteInfo');
+  const delAlert = document.getElementById('deleteAlert');
+  const confirmDelBtn = document.getElementById('confirmDeleteBtn');
 
-  const bsModal = (typeof bootstrap !== 'undefined' && bootstrap.Modal) ? new bootstrap.Modal(modalEl, { backdrop: 'static' }) : null;
-  const bsDeleteModal = (typeof bootstrap !== 'undefined' && bootstrap.Modal) ? new bootstrap.Modal(deleteModalEl, { backdrop: 'static' }) : null;
+  const stockModalEl = document.getElementById('locationStockModal');
+  const stockTitle = document.getElementById('stockModalTitle');
+  const stockSubtitle = document.getElementById('stockModalSubtitle');
+  const stockLoading = document.getElementById('stockModalLoading');
+  const stockError = document.getElementById('stockModalError');
+  const stockBody = document.getElementById('stockModalBody');
+  const stockSummary = document.getElementById('stockModalSummary');
+  const stockItemsBody = document.getElementById('stockItemsBody');
+  const stockRecentList = document.getElementById('stockRecentList');
+  const stockLedgerLink = document.getElementById('stockModalLedgerLink');
 
-  const existingCodes = new Set(Array.from(grid.querySelectorAll('[data-code]')).map(el => el.getAttribute('data-code')));
+  const bsModal = (modalEl && typeof bootstrap !== 'undefined') ? bootstrap.Modal.getOrCreateInstance(modalEl) : null;
+  const bsDelModal = (delModalEl && typeof bootstrap !== 'undefined') ? bootstrap.Modal.getOrCreateInstance(delModalEl) : null;
+  const bsStockModal = (stockModalEl && typeof bootstrap !== 'undefined') ? bootstrap.Modal.getOrCreateInstance(stockModalEl) : null;
 
-  // Read CSRF token from meta tag
-  const csrfMeta = document.querySelector('meta[name="csrf-token"]');
-  const CSRF_TOKEN = csrfMeta ? csrfMeta.getAttribute('content') : null;
+  let editingOriginalCode = null;
+  let codeToDelete = null;
+  let isSaving = false;
+  let currentView = 'grid';
+  try { currentView = localStorage.getItem(VIEW_KEY) || 'grid'; } catch (e) {}
 
-  function headersJson() {
-    const h = { 'Content-Type': 'application/json' };
-    if (CSRF_TOKEN) {
-      h['X-CSRFToken'] = CSRF_TOKEN;
-      h['X-CSRF-Token'] = CSRF_TOKEN;
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function getCsrfHeaders() {
+    const h = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    if (meta && meta.getAttribute('content')) {
+      h['X-CSRFToken'] = meta.getAttribute('content');
     }
     return h;
   }
 
-  function showAlert(msg) {
-    alertBox.textContent = msg;
-    alertBox.classList.remove('d-none');
-  }
-
-  // Open create modal
-  newBtn.addEventListener('click', () => {
-    alertBox.classList.add('d-none');
-    form.classList.remove('was-validated');
-    form.reset();
-    originalCodeInput.value = '';
-    modalTitle.textContent = 'New location';
-    document.getElementById('loc_type').value = 'Storage';
-    document.getElementById('loc_capacity').value = 0;
-    if (bsModal) bsModal.show(); else modalEl.classList.add('show','d-block');
-    setTimeout(()=> document.getElementById('loc_code').focus(), 150);
-  });
-
-  // Delegate edit/delete button clicks
-  grid.addEventListener('click', function (e) {
-    const editBtn = e.target.closest('.edit-location');
-    const delBtn = e.target.closest('.delete-location');
-
-    if (editBtn) {
-      const code = editBtn.getAttribute('data-code');
-      openEditModal(code);
-    } else if (delBtn) {
-      const code = delBtn.getAttribute('data-code');
-      openDeleteModal(code);
-    }
-  });
-
-  // Prefill and open edit modal
-  function openEditModal(code) {
-    alertBox.classList.add('d-none');
-    form.classList.remove('was-validated');
-    const cardCol = grid.querySelector(`[data-code="${code}"]`);
-    if (!cardCol) return showAlert('Location not found in page');
-    const name = cardCol.querySelector('.fw-bold')?.textContent || '';
-    const meta = cardCol.querySelector('.small.text-muted')?.textContent || '';
-    const capBadge = cardCol.querySelector('.badge')?.textContent || '';
-    const desc = cardCol.querySelector('.mt-2.small.text-muted')?.textContent || '';
-
-    const parts = meta.split('·').map(s => s.trim());
-    const type = parts.length > 1 ? parts[1] : 'Storage';
-
-    originalCodeInput.value = code;
-    document.getElementById('loc_code').value = code;
-    document.getElementById('loc_name').value = name;
-    document.getElementById('loc_type').value = type;
-    const capMatch = (capBadge || '').match(/Cap:\s*(\d+)/);
-    document.getElementById('loc_capacity').value = capMatch ? parseInt(capMatch[1],10) : 0;
-    document.getElementById('loc_description').value = desc || '';
-
-    modalTitle.textContent = 'Edit location';
-    if (bsModal) bsModal.show(); else modalEl.classList.add('show','d-block');
-    setTimeout(()=> document.getElementById('loc_name').focus(), 150);
-  }
-
-  // Open delete confirmation modal
-  let codeToDelete = null;
-  function openDeleteModal(code) {
-    codeToDelete = code;
-    deleteAlert.classList.add('d-none');
-    const cardCol = grid.querySelector(`[data-code="${code}"]`);
-    const name = cardCol?.querySelector('.fw-bold')?.textContent || code;
-    deleteInfo.textContent = `${name} (${code})`;
-    if (bsDeleteModal) bsDeleteModal.show(); else deleteModalEl.classList.add('show','d-block');
-  }
-
-  // Confirm delete
-  confirmDeleteBtn.addEventListener('click', async function () {
-    if (!codeToDelete) return;
-    confirmDeleteBtn.disabled = true;
-    confirmDeleteBtn.textContent = 'Deleting...';
+  async function parseJsonResponse(res) {
+    const raw = await res.text();
     try {
-      const res = await fetch(`/api/locations/${encodeURIComponent(codeToDelete)}`, {
-        method: 'DELETE',
-        headers: headersJson(),
-        credentials: 'same-origin'
-      });
-      const j = await res.json().catch(()=>({ status:'error', message:'Invalid response' }));
-      if (res.ok && j.status === 'ok') {
-        const col = grid.querySelector(`[data-code="${codeToDelete}"]`);
-        if (col) col.remove();
-        existingCodes.delete(codeToDelete);
-        if (bsDeleteModal) bsDeleteModal.hide(); else deleteModalEl.classList.remove('show','d-block');
-      } else {
-        deleteAlert.textContent = j.message || 'Failed to delete location';
-        deleteAlert.classList.remove('d-none');
-      }
-    } catch (err) {
-      deleteAlert.textContent = 'Network error. Try again.';
-      deleteAlert.classList.remove('d-none');
-    } finally {
-      confirmDeleteBtn.disabled = false;
-      confirmDeleteBtn.textContent = 'Delete';
-      codeToDelete = null;
+      return JSON.parse(raw);
+    } catch (e) {
+      throw new Error(`Server returned ${res.status} ${res.statusText} (unexpected response).`);
     }
+  }
+
+  function showToast(msg, variant = 'success') {
+    toastEl.className = `alert alert-${variant} alert-dismissible fade show py-2 px-3 small mb-3`;
+    toastText.textContent = msg;
+    toastEl.classList.remove('d-none');
+  }
+  toastClose.addEventListener('click', () => toastEl.classList.add('d-none'));
+
+  function showFormError(msg) {
+    alertBox.textContent = msg;
+    alertBox.className = 'alert alert-danger py-2 px-3 small mt-3 mb-0';
+  }
+
+  function typeBadgeClass(typeKey) {
+    switch (typeKey) {
+      case 'receiving': return 'badge bg-success-subtle text-success border border-success-subtle';
+      case 'picking':   return 'badge bg-info-subtle text-info-emphasis border border-info-subtle';
+      case 'dispatch':  return 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle';
+      case 'storage':   return 'badge bg-primary-subtle text-primary border border-primary-subtle';
+      default:          return 'badge bg-secondary-subtle text-secondary border border-secondary-subtle';
+    }
+  }
+
+  function typeBarClass(typeKey) {
+    switch (typeKey) {
+      case 'receiving': return 'bar-receiving';
+      case 'picking':   return 'bar-picking';
+      case 'dispatch':  return 'bar-dispatch';
+      case 'storage':   return 'bar-storage';
+      default:          return 'bar-other';
+    }
+  }
+
+  function utilBarClass(loc) {
+    if (loc.usage_status === 'negative' || loc.is_over_capacity) return 'bg-danger';
+    if (loc.is_near_full) return 'bg-warning';
+    if (loc.units_stored > 0) return 'bg-success';
+    return 'bg-secondary';
+  }
+
+  function updateExportHref() {
+    const params = new URLSearchParams();
+    const q = searchInput.value.trim();
+    const t = typeSelect.value;
+    const u = usageSelect.value;
+    const s = sortSelect.value;
+    if (q) params.set('q', q);
+    if (t) params.set('type', t);
+    if (u) params.set('usage', u);
+    if (s && s !== 'name') params.set('sort', s);
+    const qs = params.toString();
+    exportBtn.href = qs ? `${ROUTES.exportBase}?${qs}` : ROUTES.exportBase;
+  }
+
+  function refreshTypeFilterOptions() {
+    const selected = typeSelect.value;
+    const counts = new Map();
+    (seed.defaultTypes || []).forEach(t => counts.set(t.toLowerCase(), { name: t, count: 0 }));
+    locationsMap.forEach(loc => {
+      const k = (loc.type || 'Storage').toLowerCase();
+      if (!counts.has(k)) counts.set(k, { name: loc.type || 'Storage', count: 0 });
+      counts.get(k).count += 1;
+    });
+    typeSelect.innerHTML = '';
+    typeSelect.appendChild(new Option('All types', ''));
+    counts.forEach(obj => {
+      const label = obj.count > 0 ? `${obj.name} (${obj.count})` : obj.name;
+      const opt = new Option(label, obj.name, false, selected.toLowerCase() === obj.name.toLowerCase());
+      typeSelect.appendChild(opt);
+    });
+  }
+
+  function getFilteredAndSorted() {
+    const q = searchInput.value.trim().toLowerCase();
+    const t = typeSelect.value.toLowerCase();
+    const u = usageSelect.value;
+    const sortKey = sortSelect.value || 'name';
+
+    let list = Array.from(locationsMap.values());
+    if (q) {
+      list = list.filter(loc =>
+        (loc.code || '').toLowerCase().includes(q)
+        || (loc.name || '').toLowerCase().includes(q)
+        || (loc.type || '').toLowerCase().includes(q)
+        || (loc.description || '').toLowerCase().includes(q)
+      );
+    }
+    if (t) {
+      list = list.filter(loc => (loc.type || '').toLowerCase() === t);
+    }
+    if (u === 'occupied') {
+      list = list.filter(loc => loc.units_stored > 0 || loc.sku_count > 0);
+    } else if (u === 'empty') {
+      list = list.filter(loc => loc.units_stored === 0 && loc.sku_count === 0);
+    } else if (u === 'alert') {
+      list = list.filter(loc => loc.is_over_capacity || loc.is_near_full || loc.units_stored < 0);
+    } else if (u === 'unrated') {
+      list = list.filter(loc => Number(loc.capacity || 0) === 0);
+    }
+
+    list.sort((a, b) => {
+      if (sortKey === 'code') return (a.code || '').localeCompare(b.code || '', undefined, { sensitivity: 'base' });
+      if (sortKey === 'capacity_desc') return (b.capacity - a.capacity) || a.name.localeCompare(b.name);
+      if (sortKey === 'stock_desc') return (b.units_stored - a.units_stored) || a.name.localeCompare(b.name);
+      if (sortKey === 'util_desc') {
+        const ua = a.utilization_pct !== null ? a.utilization_pct : -1;
+        const ub = b.utilization_pct !== null ? b.utilization_pct : -1;
+        return (ub - ua) || (b.units_stored - a.units_stored) || a.name.localeCompare(b.name);
+      }
+      if (sortKey === 'active_desc') return (b.movement_count - a.movement_count) || a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.code.localeCompare(b.code);
+    });
+    return list;
+  }
+
+  function formatNumber(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return '0';
+    return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function updateKPIs(filtered) {
+    const totalAll = locationsMap.size;
+    const totalCap = filtered.reduce((s, l) => s + Number(l.capacity || 0), 0);
+    const ratedCount = filtered.filter(l => Number(l.capacity || 0) > 0).length;
+    const ratedUnits = filtered.filter(l => Number(l.capacity || 0) > 0 && l.units_stored > 0).reduce((s, l) => s + Number(l.units_stored || 0), 0);
+    const totalUnits = filtered.reduce((s, l) => s + Number(l.units_stored || 0), 0);
+    const occupied = filtered.filter(l => l.units_stored > 0 || l.sku_count > 0).length;
+    const empty = filtered.length - occupied;
+    const alerts = filtered.filter(l => l.is_over_capacity || l.is_near_full || l.units_stored < 0).length;
+
+    document.getElementById('locStatTotal').textContent = String(filtered.length);
+    document.getElementById('locStatTotalSub').textContent = totalAll !== filtered.length ? `of ${totalAll} total` : 'Configured bins';
+    document.getElementById('locStatCapacity').textContent = formatNumber(totalCap);
+    document.getElementById('locStatCapSub').textContent = `${ratedCount} with limit set`;
+    document.getElementById('locStatUnits').textContent = formatNumber(totalUnits);
+    document.getElementById('locStatUtilSub').textContent = totalCap > 0
+      ? `${Math.round((ratedUnits / totalCap) * 100)}% of rated capacity`
+      : 'No capacity limits set';
+
+    const occEl = document.getElementById('locStatOccupied');
+    occEl.textContent = String(occupied);
+    occEl.classList.toggle('text-warning-emphasis', alerts > 0);
+    occEl.classList.toggle('text-dark', alerts === 0);
+    document.getElementById('locAlertKpiCard').classList.toggle('has-alert', alerts > 0);
+    document.getElementById('locStatActiveSub').textContent = alerts > 0
+      ? `${alerts} near/over limit · ${empty} empty`
+      : `${empty} empty`;
+  }
+
+  function buildCardElement(loc) {
+    const col = makeEl('div', 'col-12 col-sm-6 col-lg-4 col-xxl-3');
+    const card = makeEl('div', 'card loc-card loc-tile h-100 border-0 shadow-sm');
+    card.appendChild(makeEl('div', 'loc-type-bar ' + typeBarClass(loc.type_key)));
+
+    const body = makeEl('div', 'card-body p-3 d-flex flex-column');
+
+    const top = makeEl('div', 'd-flex justify-content-between align-items-start gap-2 mb-1');
+    const chip = makeEl('span', 'code-chip text-truncate', loc.code);
+    chip.title = loc.code;
+    top.appendChild(chip);
+    top.appendChild(makeEl('span', typeBadgeClass(loc.type_key) + ' flex-shrink-0', loc.type));
+    body.appendChild(top);
+
+    const nameEl = makeEl('div', 'fw-semibold text-dark loc-name mb-1', loc.name);
+    nameEl.title = loc.name;
+    body.appendChild(nameEl);
+
+    if (loc.description) {
+      const descEl = makeEl('div', 'small text-muted loc-desc mb-3', loc.description);
+      descEl.title = loc.description;
+      body.appendChild(descEl);
+    } else {
+      body.appendChild(makeEl('div', 'mb-2'));
+    }
+
+    const bottom = makeEl('div', 'mt-auto');
+
+    // Stored vs capacity row
+    const metricRow = makeEl('div', 'd-flex justify-content-between align-items-baseline mb-1');
+    const storedWrap = makeEl('span', 'h5 mb-0 fw-bold ' + (loc.units_stored < 0 ? 'text-danger' : 'text-dark'), loc.units_display + ' ');
+    storedWrap.appendChild(makeEl('span', 'small fw-normal text-muted', 'units'));
+    metricRow.appendChild(storedWrap);
+
+    if (loc.capacity > 0) {
+      const pctLabel = loc.utilization_pct !== null ? `${loc.utilization_pct}%` : '—';
+      const capLabel = makeEl(
+        'span',
+        'small fw-medium ' + (loc.is_over_capacity || loc.usage_status === 'negative' ? 'text-danger' : (loc.is_near_full ? 'text-warning-emphasis' : 'text-muted')),
+        `/ ${loc.capacity_display} (${pctLabel})`
+      );
+      metricRow.appendChild(capLabel);
+    } else {
+      metricRow.appendChild(makeEl('span', 'small text-muted', 'No limit'));
+    }
+    bottom.appendChild(metricRow);
+
+    if (loc.capacity > 0) {
+      const prog = makeEl('div', 'progress loc-progress mb-2');
+      const bar = makeEl('div', 'progress-bar ' + utilBarClass(loc));
+      bar.style.width = `${loc.bar_pct}%`;
+      prog.appendChild(bar);
+      bottom.appendChild(prog);
+    } else {
+      const divider = makeEl('div', 'loc-no-bar mb-2');
+      bottom.appendChild(divider);
+    }
+
+    // Mini meta pills
+    const metaRow = makeEl('div', 'd-flex justify-content-between small text-muted mb-3');
+    metaRow.appendChild(makeEl('span', '', `${loc.sku_count} ${loc.sku_count === 1 ? 'SKU' : 'SKUs'}`));
+    metaRow.appendChild(makeEl('span', '', `${loc.movement_count} ${loc.movement_count === 1 ? 'move' : 'moves'}`));
+    bottom.appendChild(metaRow);
+
+    // Actions
+    const actions = makeEl('div', 'd-flex gap-1');
+    const stockBtn = makeEl('button', 'btn btn-sm btn-outline-primary flex-grow-1 view-stock-btn', 'Contents');
+    stockBtn.type = 'button';
+    stockBtn.dataset.code = loc.code;
+    actions.appendChild(stockBtn);
+
+    const editBtn = makeEl('button', 'btn btn-sm btn-outline-secondary edit-location-btn', 'Edit');
+    editBtn.type = 'button';
+    editBtn.dataset.code = loc.code;
+    actions.appendChild(editBtn);
+
+    const delBtn = makeEl('button', 'btn btn-sm btn-outline-danger delete-location-btn', 'Delete');
+    delBtn.type = 'button';
+    delBtn.dataset.code = loc.code;
+    if (!loc.can_delete) {
+      delBtn.disabled = true;
+      delBtn.title = `Protected: ${loc.movement_count} recorded movement(s)`;
+    }
+    actions.appendChild(delBtn);
+
+    bottom.appendChild(actions);
+    body.appendChild(bottom);
+    card.appendChild(body);
+    col.appendChild(card);
+    return col;
+  }
+
+  function buildTableRow(loc) {
+    const tr = document.createElement('tr');
+
+    const tdName = makeEl('td', 'ps-3');
+    tdName.appendChild(makeEl('div', 'fw-semibold text-dark', loc.name));
+    const subWrap = makeEl('div', 'd-flex align-items-center gap-2 mt-1');
+    subWrap.appendChild(makeEl('span', 'code-chip', loc.code));
+    if (loc.description) {
+      const desc = makeEl('span', 'small text-muted text-truncate', loc.description);
+      desc.style.maxWidth = '200px';
+      desc.title = loc.description;
+      subWrap.appendChild(desc);
+    }
+    tdName.appendChild(subWrap);
+    tr.appendChild(tdName);
+
+    const tdType = document.createElement('td');
+    tdType.appendChild(makeEl('span', typeBadgeClass(loc.type_key), loc.type));
+    tr.appendChild(tdType);
+
+    tr.appendChild(makeEl('td', 'text-end text-nowrap fw-semibold ' + (loc.units_stored < 0 ? 'text-danger' : 'text-dark'), loc.units_display));
+    tr.appendChild(makeEl('td', 'text-end text-nowrap small text-muted', loc.capacity > 0 ? loc.capacity_display : '—'));
+
+    const tdUtil = document.createElement('td');
+    if (loc.capacity > 0) {
+      const wrap = makeEl('div', 'd-flex align-items-center gap-2');
+      const prog = makeEl('div', 'progress loc-progress flex-grow-1 mb-0');
+      prog.style.minWidth = '64px';
+      const bar = makeEl('div', 'progress-bar ' + utilBarClass(loc));
+      bar.style.width = `${loc.bar_pct}%`;
+      prog.appendChild(bar);
+      wrap.appendChild(prog);
+      wrap.appendChild(makeEl('span', 'small fw-medium ' + (loc.is_over_capacity || loc.usage_status === 'negative' ? 'text-danger' : (loc.is_near_full ? 'text-warning-emphasis' : 'text-muted')), `${loc.utilization_pct}%`));
+      tdUtil.appendChild(wrap);
+    } else {
+      tdUtil.appendChild(makeEl('span', 'small text-muted', 'Unlimited'));
+    }
+    tr.appendChild(tdUtil);
+
+    tr.appendChild(makeEl('td', 'text-center small', String(loc.sku_count)));
+    tr.appendChild(makeEl('td', 'text-center small text-muted', String(loc.movement_count)));
+
+    const tdAct = makeEl('td', 'text-end text-nowrap pe-3');
+    const stockBtn = makeEl('button', 'btn btn-sm btn-outline-primary me-1 view-stock-btn', 'Contents');
+    stockBtn.type = 'button';
+    stockBtn.dataset.code = loc.code;
+    tdAct.appendChild(stockBtn);
+
+    const editBtn = makeEl('button', 'btn btn-sm btn-outline-secondary me-1 edit-location-btn', 'Edit');
+    editBtn.type = 'button';
+    editBtn.dataset.code = loc.code;
+    tdAct.appendChild(editBtn);
+
+    const delBtn = makeEl('button', 'btn btn-sm btn-outline-danger delete-location-btn', 'Delete');
+    delBtn.type = 'button';
+    delBtn.dataset.code = loc.code;
+    if (!loc.can_delete) {
+      delBtn.disabled = true;
+      delBtn.title = `Protected: ${loc.movement_count} recorded movement(s)`;
+    }
+    tdAct.appendChild(delBtn);
+    tr.appendChild(tdAct);
+
+    return tr;
+  }
+
+  function applyViewToggle(filteredCount) {
+    const useTable = currentView === 'table';
+    if (filteredCount === 0) {
+      gridView.classList.add('d-none');
+      tableView.classList.add('d-none');
+    } else {
+      gridView.classList.toggle('d-none', useTable);
+      tableView.classList.toggle('d-none', !useTable);
+    }
+    viewGridBtn.classList.toggle('active', !useTable);
+    viewTableBtn.classList.toggle('active', useTable);
+  }
+
+  function renderLocations() {
+    const filtered = getFilteredAndSorted();
+    updateKPIs(filtered);
+    updateExportHref();
+
+    emptyState.classList.toggle('d-none', locationsMap.size > 0);
+    noMatchState.classList.toggle('d-none', !(locationsMap.size > 0 && filtered.length === 0));
+
+    const gFrag = document.createDocumentFragment();
+    const tFrag = document.createDocumentFragment();
+    filtered.forEach(loc => {
+      gFrag.appendChild(buildCardElement(loc));
+      tFrag.appendChild(buildTableRow(loc));
+    });
+    grid.innerHTML = '';
+    grid.appendChild(gFrag);
+    tableBody.innerHTML = '';
+    tableBody.appendChild(tFrag);
+
+    applyViewToggle(filtered.length);
+  }
+
+  // View toggle events
+  viewGridBtn.addEventListener('click', () => {
+    currentView = 'grid';
+    try { localStorage.setItem(VIEW_KEY, 'grid'); } catch (e) {}
+    applyViewToggle(grid.children.length);
+  });
+  viewTableBtn.addEventListener('click', () => {
+    currentView = 'table';
+    try { localStorage.setItem(VIEW_KEY, 'table'); } catch (e) {}
+    applyViewToggle(tableBody.children.length);
   });
 
-  // Create or update handler
+  // Live filtering & clear
+  searchInput.addEventListener('input', renderLocations);
+  [typeSelect, usageSelect, sortSelect].forEach(el => {
+    el.addEventListener('change', renderLocations);
+  });
+  filterForm.addEventListener('submit', e => {
+    e.preventDefault();
+    renderLocations();
+  });
+  function clearAllFilters() {
+    searchInput.value = '';
+    typeSelect.value = '';
+    usageSelect.value = '';
+    sortSelect.value = 'name';
+    renderLocations();
+  }
+  clearBtn.addEventListener('click', clearAllFilters);
+  if (resetFilterLink) {
+    resetFilterLink.addEventListener('click', e => {
+      e.preventDefault();
+      clearAllFilters();
+    });
+  }
+
+  // Open Create Modal
+  function openCreateModal() {
+    editingOriginalCode = null;
+    form.reset();
+    // Strip any temporary custom type options added during earlier edits
+    Array.from(typeInput.querySelectorAll('option[data-custom="1"]')).forEach(o => o.remove());
+    typeInput.value = 'Storage';
+    capInput.value = '0';
+    alertBox.classList.add('d-none');
+    modalTitle.textContent = 'New location';
+    saveBtn.textContent = 'Save location';
+    saveBtn.disabled = false;
+    if (bsModal) bsModal.show();
+    setTimeout(() => codeInput.focus(), 180);
+  }
+  newBtn.addEventListener('click', openCreateModal);
+  if (emptyNewBtn) emptyNewBtn.addEventListener('click', openCreateModal);
+
+  // Open Edit Modal from locationsMap (no DOM scraping!)
+  function openEditModal(code) {
+    const loc = locationsMap.get(code);
+    if (!loc) return;
+    editingOriginalCode = code;
+    form.reset();
+    Array.from(typeInput.querySelectorAll('option[data-custom="1"]')).forEach(o => o.remove());
+
+    codeInput.value = loc.code;
+    nameInput.value = loc.name;
+    let hasOpt = Array.from(typeInput.options).some(o => o.value.toLowerCase() === loc.type.toLowerCase());
+    if (!hasOpt && loc.type) {
+      const opt = new Option(loc.type, loc.type);
+      opt.dataset.custom = '1';
+      typeInput.appendChild(opt);
+    }
+    Array.from(typeInput.options).forEach(o => {
+      o.selected = o.value.toLowerCase() === (loc.type || 'Storage').toLowerCase();
+    });
+    capInput.value = String(loc.capacity || 0);
+    descInput.value = loc.description || '';
+    alertBox.classList.add('d-none');
+    modalTitle.textContent = `Edit location — ${loc.code}`;
+    saveBtn.textContent = 'Save changes';
+    saveBtn.disabled = false;
+    if (bsModal) bsModal.show();
+    setTimeout(() => nameInput.focus(), 180);
+  }
+
+  // Open Delete Confirmation Modal
+  function openDeleteModal(code) {
+    const loc = locationsMap.get(code);
+    if (!loc || !loc.can_delete) return;
+    codeToDelete = code;
+    delAlert.classList.add('d-none');
+    delInfo.textContent = `${loc.name} (${loc.code}) will be permanently removed.`;
+    confirmDelBtn.disabled = false;
+    confirmDelBtn.textContent = 'Delete';
+    if (bsDelModal) bsDelModal.show();
+  }
+
+  // Open Bin Contents Modal
+  async function openStockModal(code) {
+    const loc = locationsMap.get(code);
+    stockTitle.textContent = loc ? `${loc.name}` : code;
+    stockSubtitle.textContent = loc ? `${loc.code} · ${loc.type}` : code;
+    stockLoading.classList.remove('d-none');
+    stockError.classList.add('d-none');
+    stockBody.classList.add('d-none');
+    if (ROUTES.ledgerUrl) {
+      stockLedgerLink.href = `${ROUTES.ledgerUrl}?q=${encodeURIComponent(code)}`;
+      stockLedgerLink.classList.remove('d-none');
+    } else {
+      stockLedgerLink.classList.add('d-none');
+    }
+    if (bsStockModal) bsStockModal.show();
+
+    try {
+      const res = await fetch(`/api/locations/${encodeURIComponent(code)}/stock`, {
+        credentials: 'same-origin',
+        headers: { 'Accept': 'application/json' }
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok || data.status !== 'ok') {
+        throw new Error(data.message || 'Could not load bin contents.');
+      }
+
+      stockSummary.innerHTML = '';
+      const l = data.location;
+      const pills = [
+        { label: `Stored: ${l.units_display} units`, cls: 'bg-light text-dark border' },
+        { label: `Capacity: ${l.capacity > 0 ? l.capacity_display : 'No limit'}`, cls: 'bg-light text-dark border' },
+        { label: `Active SKUs: ${l.sku_count}`, cls: 'bg-light text-dark border' },
+        { label: `Movements: ${l.movement_count}`, cls: 'bg-light text-dark border' },
+      ];
+      if (l.utilization_pct !== null) {
+        pills.push({
+          label: `Utilization: ${l.utilization_pct}%`,
+          cls: l.is_over_capacity ? 'bg-danger-subtle text-danger border border-danger-subtle'
+            : (l.is_near_full ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
+              : 'bg-success-subtle text-success border border-success-subtle')
+        });
+      }
+      pills.forEach(p => stockSummary.appendChild(makeEl('span', `badge rounded-pill fw-medium ${p.cls}`, p.label)));
+
+      stockItemsBody.innerHTML = '';
+      if (data.items && data.items.length > 0) {
+        data.items.forEach(it => {
+          const tr = document.createElement('tr');
+          const tdItem = makeEl('td', 'ps-3');
+          if (ROUTES.itemBase) {
+            const a = makeEl('a', 'fw-semibold text-dark text-decoration-none d-block', it.name);
+            a.href = ROUTES.itemBase.replace('__SKU__', encodeURIComponent(it.sku));
+            tdItem.appendChild(a);
+          } else {
+            tdItem.appendChild(makeEl('span', 'fw-semibold text-dark d-block', it.name));
+          }
+          tdItem.appendChild(makeEl('span', 'code-chip mt-1 d-inline-block', it.sku));
+          tr.appendChild(tdItem);
+          tr.appendChild(makeEl('td', 'small text-muted', it.category || 'Uncategorized'));
+          const tdQty = makeEl('td', 'text-end pe-3 text-nowrap fw-semibold ' + (it.qty < 0 ? 'text-danger' : 'text-dark'), `${it.qty_display} `);
+          tdQty.appendChild(makeEl('span', 'small fw-normal text-muted', it.unit || 'pcs'));
+          tr.appendChild(tdQty);
+          stockItemsBody.appendChild(tr);
+        });
+      } else {
+        const tr = document.createElement('tr');
+        const td = makeEl('td', 'text-center text-muted small py-3', 'No stock currently stored in this location.');
+        td.colSpan = 3;
+        tr.appendChild(td);
+        stockItemsBody.appendChild(tr);
+      }
+
+      stockRecentList.innerHTML = '';
+      if (data.recent_movements && data.recent_movements.length > 0) {
+        data.recent_movements.forEach(m => {
+          const row = makeEl('div', 'list-group-item px-3 py-2 d-flex justify-content-between align-items-center gap-2');
+          const left = makeEl('div', 'min-w-0');
+          const line1 = makeEl('div', 'small fw-semibold text-dark text-truncate', `${m.txn_type || 'MOVE'} · ${m.sku || '—'}`);
+          left.appendChild(line1);
+          const metaText = `${m.ts || '—'}${m.reference ? ' · ' + m.reference : ''}`;
+          left.appendChild(makeEl('div', 'text-muted', metaText));
+          left.lastChild.style.fontSize = '0.72rem';
+          const qtyEl = makeEl('div', 'small fw-semibold text-nowrap ' + (m.qty > 0 ? 'text-success' : (m.qty < 0 ? 'text-danger' : 'text-muted')), `${m.qty_display} ${m.unit || ''}`);
+          row.appendChild(left);
+          row.appendChild(qtyEl);
+          stockRecentList.appendChild(row);
+        });
+      } else {
+        stockRecentList.appendChild(makeEl('div', 'list-group-item px-3 py-3 text-center text-muted small', 'No ledger activity recorded for this location yet.'));
+      }
+
+      stockLoading.classList.add('d-none');
+      stockBody.classList.remove('d-none');
+    } catch (err) {
+      stockLoading.classList.add('d-none');
+      stockError.textContent = err.message || 'Failed to load bin contents.';
+      stockError.classList.remove('d-none');
+    }
+  }
+
+  // Event delegation across BOTH Grid & Table
+  [grid, tableBody].forEach(container => {
+    container.addEventListener('click', e => {
+      const stockBtn = e.target.closest('.view-stock-btn');
+      const editBtn = e.target.closest('.edit-location-btn');
+      const delBtn = e.target.closest('.delete-location-btn');
+      if (stockBtn) openStockModal(stockBtn.dataset.code);
+      else if (editBtn) openEditModal(editBtn.dataset.code);
+      else if (delBtn && !delBtn.disabled) openDeleteModal(delBtn.dataset.code);
+    });
+  });
+
+  // Reset editing state only when modal fully closes (never inside submit finally!)
+  if (modalEl) {
+    modalEl.addEventListener('hidden.bs.modal', () => {
+      editingOriginalCode = null;
+      alertBox.classList.add('d-none');
+    });
+  }
+
+  // Save (Create / Update)
   form.addEventListener('submit', async function (e) {
     e.preventDefault();
-    alertBox.classList.add('d-none');
-    form.classList.add('was-validated');
+    e.stopImmediatePropagation();
+    if (isSaving) return;
 
-    const originalCode = (originalCodeInput.value || '').trim();
-    const code = (document.getElementById('loc_code').value || '').trim();
-    const name = (document.getElementById('loc_name').value || '').trim();
-    const type = (document.getElementById('loc_type').value || '').trim();
-    const capacity = parseInt(document.getElementById('loc_capacity').value || 0, 10) || 0;
-    const description = (document.getElementById('loc_description').value || '').trim();
+    alertBox.classList.add('d-none');
+
+    const code = codeInput.value.trim();
+    const name = nameInput.value.trim();
+    const type = typeInput.value.trim() || 'Storage';
+    const rawCap = capInput.value.trim();
+    const description = descInput.value.trim();
 
     if (!name) {
-      showAlert('Name is required.');
+      showFormError('Location name is required.');
+      nameInput.focus();
+      return;
+    }
+    if (code && code !== editingOriginalCode && !CODE_RE.test(code)) {
+      showFormError('Code may only contain letters, numbers, hyphens, underscores, and dots.');
+      codeInput.focus();
+      return;
+    }
+    const capacity = rawCap === '' ? 0 : Number(rawCap);
+    if (!Number.isFinite(capacity) || capacity < 0 || !Number.isInteger(capacity)) {
+      showFormError('Capacity must be a whole number of 0 or greater.');
+      capInput.focus();
       return;
     }
 
-    if (code && code !== originalCode && existingCodes.has(code)) {
-      showAlert('A location with this code already exists.');
-      return;
+    // Client-side case-insensitive duplicate guard
+    if (code) {
+      const conflict = Array.from(locationsMap.keys()).find(
+        existing => existing !== editingOriginalCode && existing.toLowerCase() === code.toLowerCase()
+      );
+      if (conflict) {
+        showFormError(`Location code '${conflict}' already exists.`);
+        codeInput.focus();
+        return;
+      }
     }
 
+    isSaving = true;
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving...';
 
     try {
-      const payload = { code, name, type, capacity, description };
-
-      let res, j;
-      if (originalCode) {
-        res = await fetch(`/api/locations/${encodeURIComponent(originalCode)}`, {
-          method: 'PUT',
-          headers: headersJson(),
-          body: JSON.stringify(payload),
-          credentials: 'same-origin'
-        });
-        j = await res.json().catch(()=>({ status:'error', message:'Invalid response' }));
-      } else {
-        res = await fetch('{{ url_for("api_create_location") }}', {
-          method: 'POST',
-          headers: headersJson(),
-          body: JSON.stringify(payload),
-          credentials: 'same-origin'
-        });
-        j = await res.json().catch(()=>({ status:'error', message:'Invalid response' }));
+      const isEdit = Boolean(editingOriginalCode);
+      const url = isEdit
+        ? `/api/locations/${encodeURIComponent(editingOriginalCode)}`
+        : ROUTES.apiLocations;
+      const res = await fetch(url, {
+        method: isEdit ? 'PUT' : 'POST',
+        credentials: 'same-origin',
+        headers: getCsrfHeaders(),
+        body: JSON.stringify({ code, name, type, capacity, description })
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok || data.status !== 'ok' || !data.location) {
+        throw new Error(data.message || 'Failed to save location.');
       }
 
-      if (res.ok && j.status === 'ok' && j.location) {
-        const loc = j.location;
-        const existingCol = grid.querySelector(`[data-code="${originalCode || loc.code}"]`);
-        if (existingCol && originalCode) {
-          if (loc.code && loc.code !== originalCode) {
-            existingCol.remove();
-            existingCodes.delete(originalCode);
-            insertLocationCard(loc);
-          } else {
-            updateLocationCard(existingCol, loc);
-          }
-        } else {
-          insertLocationCard(loc);
-        }
-
-        existingCodes.add(loc.code);
-        alertBox.classList.remove('d-none');
-        alertBox.classList.remove('alert-danger');
-        alertBox.classList.add('alert-success');
-        alertBox.textContent = originalCode ? 'Location updated.' : 'Location created. Code: ' + (loc.code || code);
-
-        setTimeout(() => {
-          if (bsModal) bsModal.hide(); else modalEl.classList.remove('show','d-block');
-          alertBox.classList.add('d-none');
-        }, 700);
-      } else {
-        showAlert(j.message || 'Failed to save location');
+      if (isEdit && data.location.code !== editingOriginalCode) {
+        locationsMap.delete(editingOriginalCode);
       }
+      locationsMap.set(data.location.code, data.location);
+
+      refreshTypeFilterOptions();
+      renderLocations();
+
+      const msg = isEdit
+        ? `Updated ${data.location.name} (${data.location.code}).`
+        : `Created ${data.location.name} with code ${data.location.code}.`;
+      editingOriginalCode = null;
+      if (bsModal) bsModal.hide();
+      showToast(msg, 'success');
     } catch (err) {
-      console.error(err);
-      showAlert('Network error. Try again.');
+      showFormError(err.message || 'Network error. Please try again.');
     } finally {
+      isSaving = false;
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save';
-      originalCodeInput.value = '';
+      saveBtn.textContent = editingOriginalCode ? 'Save changes' : 'Save location';
     }
   });
 
-  // Helpers to update/insert DOM cards
-  function updateLocationCard(col, loc) {
-    const title = col.querySelector('.fw-bold');
-    const meta = col.querySelector('.small.text-muted');
-    const badge = col.querySelector('.badge');
-    const descEl = col.querySelector('.mt-2.small.text-muted');
+  // Confirm Delete
+  confirmDelBtn.addEventListener('click', async function () {
+    if (!codeToDelete) return;
+    delAlert.classList.add('d-none');
+    confirmDelBtn.disabled = true;
+    confirmDelBtn.textContent = 'Deleting...';
 
-    if (title) title.textContent = loc.name;
-    if (meta) meta.textContent = `${loc.code} · ${loc.type || 'Storage'}`;
-    if (badge) badge.textContent = 'Cap: ' + (loc.capacity || 0);
-    if (loc.description) {
-      if (descEl) descEl.textContent = loc.description;
-      else {
-        const d = document.createElement('div');
-        d.className = 'mt-2 small text-muted';
-        d.textContent = loc.description;
-        col.querySelector('.card').appendChild(d);
+    try {
+      const res = await fetch(`/api/locations/${encodeURIComponent(codeToDelete)}`, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: getCsrfHeaders()
+      });
+      const data = await parseJsonResponse(res);
+      if (!res.ok || data.status !== 'ok') {
+        throw new Error(data.message || 'Failed to delete location.');
       }
-    } else if (descEl) {
-      descEl.remove();
+
+      const removed = locationsMap.get(codeToDelete);
+      locationsMap.delete(codeToDelete);
+      codeToDelete = null;
+
+      refreshTypeFilterOptions();
+      renderLocations();
+      if (bsDelModal) bsDelModal.hide();
+      showToast(`Deleted location ${removed ? removed.name + ' (' + removed.code + ')' : ''}.`, 'success');
+    } catch (err) {
+      delAlert.textContent = err.message || 'Network error. Please try again.';
+      delAlert.classList.remove('d-none');
+    } finally {
+      confirmDelBtn.disabled = false;
+      confirmDelBtn.textContent = 'Delete';
     }
-    col.setAttribute('data-code', loc.code);
-    const editBtn = col.querySelector('.edit-location');
-    const delBtn = col.querySelector('.delete-location');
-    if (editBtn) editBtn.setAttribute('data-code', loc.code);
-    if (delBtn) delBtn.setAttribute('data-code', loc.code);
-  }
+  });
 
-  function insertLocationCard(loc) {
-    const col = document.createElement('div');
-    col.className = 'col-6 col-md-4 col-lg-3';
-    col.setAttribute('data-code', loc.code);
-
-    const card = document.createElement('div');
-    card.className = 'card p-3 h-100';
-
-    const top = document.createElement('div');
-    top.className = 'd-flex justify-content-between align-items-start';
-
-    const left = document.createElement('div');
-    const title = document.createElement('div');
-    title.className = 'fw-bold';
-    title.textContent = loc.name;
-    const meta = document.createElement('div');
-    meta.className = 'small text-muted';
-    meta.textContent = `${loc.code} · ${loc.type || 'Storage'}`;
-    left.appendChild(title);
-    left.appendChild(meta);
-
-    const right = document.createElement('div');
-    right.className = 'text-end';
-    const badge = document.createElement('div');
-    badge.className = 'badge bg-light text-dark';
-    badge.textContent = 'Cap: ' + (loc.capacity || 0);
-    right.appendChild(badge);
-
-    top.appendChild(left);
-    top.appendChild(right);
-    card.appendChild(top);
-
-    if (loc.description) {
-      const desc = document.createElement('div');
-      desc.className = 'mt-2 small text-muted';
-      desc.textContent = loc.description;
-      card.appendChild(desc);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'mt-3 d-flex gap-2';
-    const editBtn = document.createElement('button');
-    editBtn.className = 'btn btn-sm btn-outline-primary edit-location';
-    editBtn.type = 'button';
-    editBtn.setAttribute('data-code', loc.code);
-    editBtn.textContent = 'Edit';
-    const delBtn = document.createElement('button');
-    delBtn.className = 'btn btn-sm btn-outline-danger delete-location';
-    delBtn.type = 'button';
-    delBtn.setAttribute('data-code', loc.code);
-    delBtn.textContent = 'Delete';
-    actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
-    card.appendChild(actions);
-
-    col.appendChild(card);
-    grid.insertAdjacentElement('afterbegin', col);
-  }
+  // Initial render
+  renderLocations();
 });
 </script>
 
+<style>
+.locations-page .loc-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.locations-page .loc-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+
+/* KPI Cards */
+.locations-page .kpi-card {
+  position: relative;
+  overflow: hidden;
+}
+.locations-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.locations-page .kpi-indigo::before { background: #4f46e5; }
+.locations-page .kpi-sky::before { background: #0ea5e9; }
+.locations-page .kpi-emerald::before { background: #10b981; }
+.locations-page .kpi-amber::before { background: #f59e0b; }
+.locations-page .kpi-amber.has-alert { border-color: #fcd34d !important; }
+.locations-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.locations-page .kpi-value {
+  font-size: 1.7rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.locations-page .kpi-sub {
+  font-size: 0.76rem;
+  color: #64748b;
+  margin-top: 0.2rem;
+}
+.locations-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.locations-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+.locations-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.locations-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+.locations-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+
+/* View toggle */
+.locations-page .view-btn.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+/* Location Grid Tiles */
+.locations-page .loc-tile {
+  overflow: hidden;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.locations-page .loc-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0.5rem 1.25rem rgba(15, 23, 42, 0.08) !important;
+}
+.locations-page .loc-type-bar { height: 3px; }
+.locations-page .bar-storage { background: #4f46e5; }
+.locations-page .bar-receiving { background: #10b981; }
+.locations-page .bar-picking { background: #0ea5e9; }
+.locations-page .bar-dispatch { background: #f59e0b; }
+.locations-page .bar-other { background: #64748b; }
+
+.locations-page .loc-name {
+  font-size: 0.98rem;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.locations-page .loc-desc {
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.locations-page .code-chip {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.15em 0.45em;
+  max-width: 100%;
+}
+.locations-page .loc-progress {
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+.locations-page .loc-no-bar {
+  height: 1px;
+  background: #f1f5f9;
+}
+
+@media (max-width: 575.98px) {
+  .locations-page .kpi-value {
+    font-size: 1.4rem;
+  }
+}
+</style>
 {% endblock %}

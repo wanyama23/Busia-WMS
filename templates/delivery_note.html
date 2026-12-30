@@ -1,65 +1,170 @@
-<!doctype html>
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Delivery Note {{ tx.delivery_no }}</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      color: #222;
+      margin: 24px;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 24px;
+      border-bottom: 1px solid #ccc;
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+    }
+    .header h1 {
+      font-size: 20px;
+      margin: 0 0 6px 0;
+      font-weight: 600;
+    }
+    .meta-right {
+      text-align: right;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin-bottom: 22px;
+    }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #e0e0e0;
+      text-align: left;
+      vertical-align: top;
+      word-wrap: break-word;
+    }
+    th {
+      background: #f5f5f5;
+      border-bottom: 2px solid #bbb;
+      font-weight: 600;
+    }
+    .col-sku { width: 18%; }
+    .col-desc { width: 32%; }
+    .col-batch { width: 16%; }
+    .col-qty { width: 14%; text-align: right; }
+    .col-loc { width: 20%; }
+    .dispatch-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 32px;
+      margin-bottom: 14px;
+    }
+    .remarks {
+      margin-bottom: 14px;
+    }
+    .signature {
+      margin-top: 28px;
+      margin-bottom: 24px;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 7px 14px;
+      font-size: 13px;
+      border-radius: 4px;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid #0d6efd;
+      color: #0d6efd;
+      background: #fff;
+    }
+    .btn-dark {
+      border-color: #222;
+      color: #fff;
+      background: #222;
+    }
+    @media print {
+      body { margin: 12px; }
+      .no-print { display: none !important; }
+    }
+  </style>
 </head>
-<body class="p-3">
-  <div class="d-flex justify-content-between">
+<body>
+  <div class="header">
     <div>
-      <h5>Busia County Warehouse</h5>
+      <h1>Busia County Warehouse</h1>
       <div>Delivery Note: <strong>{{ tx.delivery_no }}</strong></div>
-      <div>Order / PO Ref: {{ tx.order_ref or '' }}</div>
+      <div>Order / PO Ref: {{ tx.order_ref or '—' }}</div>
     </div>
-    <div class="text-end">
-      <div>Date: {{ tx.created_at }}</div>
-      <div>Recipient: {{ tx.recipient or '' }}</div>
+    <div class="meta-right">
+      <div>Date: {{ tx.confirmed_at or tx.created_at or '' }}{% if tx.confirmed_at or tx.created_at %} UTC{% endif %}</div>
+      <div>Recipient: {{ tx.recipient or '—' }}</div>
       {% if tx.recipient_phone %}<div>Phone: {{ tx.recipient_phone }}</div>{% endif %}
       {% if tx.recipient_email %}<div>Email: {{ tx.recipient_email }}</div>{% endif %}
       {% if tx.address %}<div>Address: {{ tx.address }}</div>{% endif %}
     </div>
   </div>
-  <hr>
-  <table class="table table-sm">
+
+  <table>
     <thead>
-      <tr><th>SKU</th><th>Description</th><th>Batch</th><th class="text-end">Qty</th><th>Location</th></tr>
+      <tr>
+        <th class="col-sku">SKU</th>
+        <th class="col-desc">Description</th>
+        <th class="col-batch">Batch</th>
+        <th class="col-qty">Qty</th>
+        <th class="col-loc">Location</th>
+      </tr>
     </thead>
     <tbody>
-      {% for l in lines %}
-      <tr>
-        <td>{{ l.sku }}</td>
-        <td>{{ l.name or '' }}</td>
-        <td>{{ l.batch_id or '' }}</td>
-        <td class="text-end">{{ l.qty }}</td>
-        <td>{{ l.location or '' }}</td>
-      </tr>
+      {% for ln in lines or [] %}
+        {% set q = (ln.qty or 0)|float %}
+        <tr>
+          <td class="col-sku">{{ ln.sku }}</td>
+          <td class="col-desc">{{ ln.name or ln.sku }}</td>
+          <td class="col-batch">{{ ln.batch_id or '—' }}</td>
+          <td class="col-qty">
+            {{ q|int if q == (q|int) else q }}{% if ln.unit %} {{ ln.unit }}{% endif %}
+          </td>
+          <td class="col-loc">{{ ln.location or '—' }}</td>
+        </tr>
       {% else %}
-      <tr><td colspan="5" class="text-center text-muted">No lines recorded</td></tr>
+        <tr>
+          <td colspan="5">No items recorded.</td>
+        </tr>
       {% endfor %}
     </tbody>
   </table>
 
+  <div class="dispatch-row">
+    <div>
+      Driver:
+      {% if tx.driver_name %}
+        {{ tx.driver_name }}{% if tx.driver_phone %} ({{ tx.driver_phone }}){% endif %}
+      {% elif tx.driver_phone %}
+        {{ tx.driver_phone }}
+      {% else %}
+        —
+      {% endif %}
+    </div>
+    <div>Vehicle: {{ tx.vehicle_reg or '—' }}</div>
+  </div>
+
   {% if tx.remarks %}
-  <div class="mt-2"><strong>Remarks:</strong> {{ tx.remarks }}</div>
+    <div class="remarks">Remarks: {{ tx.remarks }}</div>
   {% endif %}
 
-  <div class="mt-4 row">
-<div class="col-6">Driver: {{ tx.driver_name or '' }}{% if tx.driver_phone %} ({{ tx.driver_phone }}){% endif %}</div>    
-<div class="col-6">Vehicle: {{ tx.vehicle_reg or '' }}</div>
+  <div>Prepared by: {{ tx.created_by or 'web' }}</div>
+
+  <div class="signature">
+    Recipient signature: __________________________ &nbsp;&nbsp; Date: _______________
   </div>
 
-  <div class="mt-4">Prepared by: {{ tx.created_by or '' }}</div>
-  <div class="mt-4">Recipient signature: ____________________ &nbsp;&nbsp; Date: ____________</div>
-
-  <div class="mt-3 no-print">
-    <a href="/issue/{{ tx.id }}/pdf" class="btn btn-sm btn-outline-primary">Download PDF</a>
+  <div class="actions no-print">
+    <button type="button" class="btn btn-dark" onclick="window.print()">Print</button>
+    <a class="btn" href="/issue/{{ tx.id }}/pdf" target="_blank" rel="noopener">Download PDF</a>
   </div>
-
-  <style>
-    @media print { .no-print { display: none; } }
-  </style>
-  <script>window.print()</script>
 </body>
 </html>

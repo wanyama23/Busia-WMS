@@ -1,191 +1,456 @@
-{# templates/items.html - full file (replace your existing file) #}
 {% extends "layout.html" %}
 {% block title %}Items — Master list of SKUs{% endblock %}
 
 {% block content %}
-<div class="container-fluid py-3">
-  <!-- Top row: search, category filter, actions -->
-  <form id="itemsFilterForm" class="d-flex align-items-center gap-2 mb-3" method="get" action="{{ url_for('items') }}">
-    <div class="flex-grow-1">
-      <input id="itemSearch" name="q" class="form-control form-control-lg" placeholder="Search SKU or name…" value="{{ request.args.get('q','') }}" autocomplete="off" />
+<div class="container-fluid py-2 items-page">
+
+  <!-- Page Header -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <h4 class="mb-0 fw-bold items-title">Items Catalog</h4>
+      <small class="text-muted">Master list of SKUs, stock levels, and reorder thresholds</small>
     </div>
 
-    <div style="min-width:220px;">
-      <select id="categoryFilter" name="category" class="form-select">
-        <option value="">All categories</option>
-        {# categories expected as list of dicts: {name: 'Food', count: 12} #}
-        {% for c in categories %}
-          {% set cname = c.name if c.name is defined else (c['name'] if c['name'] is defined else c) %}
-          {% set ccount = c.count if c.count is defined else (c['count'] if c['count'] is defined else '') %}
-          <option value="{{ cname }}" {% if selected_category == cname %}selected{% endif %}>
-            {{ cname }}{% if ccount != '' %} ({{ ccount }}){% endif %}
-          </option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <div class="d-flex gap-2">
-      <button type="submit" class="btn btn-primary">Apply</button>
-      <button type="button" id="clearFilters" class="btn btn-outline-secondary">Clear</button>
-      <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#itemModal">+ New</button>
+    <div class="d-flex align-items-center flex-wrap gap-2">
       {% if endpoint_exists('export_items') %}
-        <a class="btn btn-outline-secondary" href="{{ url_for('export_items') }}">Export CSV</a>
-      {% elif endpoint_exists('export_locations') %}
-        <a class="btn btn-outline-secondary" href="{{ url_for('export_locations') }}">Export CSV</a>
-      {% else %}
-        <a class="btn btn-outline-secondary" href="#">Export CSV</a>
+        <a class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+           href="{{ url_for('export_items',
+                            q=filters.q or None,
+                            category=filters.category or None,
+                            status=filters.status or None,
+                            sort=(filters.sort if filters and filters.sort != 'name' else None)) }}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>Export CSV</span>
+        </a>
       {% endif %}
-    </div>
-  </form>
 
-  <!-- Summary cards -->
-  <div class="row g-3 mb-4">
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100 shadow-sm">
-        <div class="card-body">
-          <div class="card-title small text-muted">Active SKUs</div>
-          <div class="display-6 fw-bold">{{ stats.active_skus if stats and stats.active_skus is defined else (items|length) }}</div>
+      <button type="button" class="btn btn-sm btn-primary d-inline-flex align-items-center gap-1 fw-semibold"
+              data-bs-toggle="modal" data-bs-target="#itemModal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>New item</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Live toast banner for newly created items -->
+  <div id="itemsPageToast" class="alert alert-success alert-dismissible fade show py-2 px-3 small d-none mb-3" role="status">
+    <span id="itemsPageToastText"></span>
+    <button type="button" class="btn-close py-2" aria-label="Close" id="itemsToastClose"></button>
+  </div>
+
+  <!-- KPI Summary Row -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card items-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active SKUs</div>
+            <div class="kpi-value" id="itemsStatActive">{{ stats.active_skus if stats else 0 }}</div>
+            <div class="kpi-sub" id="itemsStatTotalSub">
+              {% if stats and stats.total_skus != stats.active_skus %}
+                of {{ stats.total_skus }} total
+              {% else %}
+                In catalog
+              {% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100 shadow-sm">
-        <div class="card-body">
-          <div class="card-title small text-muted">Units on hand</div>
-          <div class="display-6 fw-bold">{{ stats.units_on_hand if stats and stats.units_on_hand is defined else (items|sum(attribute='on_hand') if items else 0) }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card items-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Units on hand</div>
+            <div class="kpi-value" id="itemsStatUnits">{{ stats.units_on_hand_display if stats else '0' }}</div>
+            <div class="kpi-sub">Matching items</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100 shadow-sm">
-        <div class="card-body">
-          <div class="card-title small text-muted">Low stock alerts</div>
-          <div class="display-6 fw-bold text-danger">{{ low_alerts|length }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card items-card kpi-card kpi-amber h-100 border-0 shadow-sm {% if stats and stats.low_alerts > 0 %}has-alert{% endif %}" id="itemsAlertKpiCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Low / Out alerts</div>
+            <div class="kpi-value {% if stats and stats.low_alerts > 0 %}text-warning-emphasis{% else %}text-success{% endif %}" id="itemsStatLow">
+              {{ stats.low_alerts if stats else 0 }}
+            </div>
+            <div class="kpi-sub" id="itemsStatAlertSub">
+              {% if stats and stats.low_alerts > 0 %}
+                {{ stats.low_only }} low &middot; {{ stats.out_of_stock }} out
+              {% else %}
+                All healthy
+              {% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-amber" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="col-6 col-md-3">
-      <div class="card summary-card h-100 shadow-sm">
-        <div class="card-body">
-          <div class="card-title small text-muted">Recent movements</div>
-          <div class="display-6 fw-bold">{{ stats.recent_movements if stats and stats.recent_movements is defined else (recent_movements|length if recent_movements else 0) }}</div>
+    <div class="col-6 col-xl-3">
+      <div class="card items-card kpi-card kpi-emerald h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Healthy SKUs</div>
+            <div class="kpi-value text-success" id="itemsStatHealthy">{{ stats.healthy if stats else 0 }}</div>
+            <div class="kpi-sub">Above reorder level</div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- Unified Filter Toolbar -->
+  <form id="itemsFilterForm" class="card items-card border-0 shadow-sm p-3 mb-3" method="get" action="{{ url_for('items') }}">
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-lg-4">
+        <label for="itemSearch" class="form-label small text-muted mb-1">Search</label>
+        <div class="input-group input-group-sm">
+          <span class="input-group-text bg-white text-muted border-end-0">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+          </span>
+          <input id="itemSearch" name="q" type="text" class="form-control border-start-0"
+                 placeholder="Search SKU, name, or category..."
+                 value="{{ filters.q if filters else '' }}" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="categoryFilter" class="form-label small text-muted mb-1">Category</label>
+        <select id="categoryFilter" name="category" class="form-select form-select-sm">
+          <option value="">All categories</option>
+          {% for c in categories or [] %}
+            {% set cname = c.name if c.name is defined else c %}
+            {% set ccount = c.count if c.count is defined else '' %}
+            <option value="{{ cname }}" {% if selected_category and selected_category.lower() == cname.lower() %}selected{% endif %}>
+              {{ cname }}{% if ccount != '' %} ({{ ccount }}){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="statusFilter" class="form-label small text-muted mb-1">Status</label>
+        <select id="statusFilter" name="status" class="form-select form-select-sm">
+          <option value="">All statuses</option>
+          <option value="healthy" {% if filters and filters.status == 'healthy' %}selected{% endif %}>Healthy</option>
+          <option value="alert" {% if filters and filters.status == 'alert' %}selected{% endif %}>Low or Out</option>
+          <option value="low" {% if filters and filters.status == 'low' %}selected{% endif %}>Low only</option>
+          <option value="out" {% if filters and filters.status == 'out' %}selected{% endif %}>Out of stock</option>
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2">
+        <label for="sortFilter" class="form-label small text-muted mb-1">Sort by</label>
+        <select id="sortFilter" name="sort" class="form-select form-select-sm">
+          <option value="name" {% if not filters or filters.sort == 'name' %}selected{% endif %}>Name (A–Z)</option>
+          <option value="sku" {% if filters and filters.sort == 'sku' %}selected{% endif %}>SKU (A–Z)</option>
+          <option value="stock_asc" {% if filters and filters.sort == 'stock_asc' %}selected{% endif %}>Stock (Low → High)</option>
+          <option value="stock_desc" {% if filters and filters.sort == 'stock_desc' %}selected{% endif %}>Stock (High → Low)</option>
+          <option value="category" {% if filters and filters.sort == 'category' %}selected{% endif %}>Category</option>
+        </select>
+      </div>
+
+      <div class="col-6 col-md-3 col-lg-2 d-flex gap-1">
+        <button type="submit" class="btn btn-sm btn-primary flex-grow-1">Apply</button>
+        <button type="button" id="clearFilters" class="btn btn-sm btn-outline-secondary">Clear</button>
+        <div class="btn-group btn-group-sm" role="group" aria-label="View mode">
+          <button type="button" class="btn btn-outline-secondary view-btn active" id="viewGridBtn" data-view="grid" title="Grid view" aria-label="Grid view">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+          </button>
+          <button type="button" class="btn btn-outline-secondary view-btn" id="viewTableBtn" data-view="table" title="Table view" aria-label="Table view">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  <!-- Main Two-Column Content -->
   <div class="row g-3">
-    <!-- Left: items grid -->
-    <div class="col-lg-8">
-      <div id="itemsList" class="row g-3">
-        {% for it in items %}
-          {% set on_hand = (it.on_hand | default(0) | int) %}
-          {% set reorder = (it.reorder_level if it.reorder_level is not none else None) %}
-          <div class="col-12 col-sm-6 col-md-4 item-card" data-sku="{{ it.sku|lower }}" data-name="{{ it.name|lower }}" data-category="{{ (it.category or '')|lower }}">
-            <div class="card h-100 shadow-sm">
-              <div class="card-body d-flex flex-column">
-                <div class="d-flex justify-content-between align-items-start">
-                  <div class="me-2">
-                    <div class="fw-bold text-truncate" title="{{ it.name }}">{{ it.name }}</div>
-                    <div class="text-muted small">{{ it.sku }}{% if it.unit %} · {{ it.unit }}{% endif %}{% if it.category %} · {{ it.category }}{% endif %}</div>
-                  </div>
-                  {% if reorder is not none and on_hand <= reorder %}
-                    <span class="badge bg-danger small ms-2">Low</span>
-                  {% elif reorder is not none %}
-                    <span class="badge bg-success small ms-2">OK</span>
-                  {% endif %}
-                </div>
+    <!-- Left: Items Grid / Table -->
+    <div class="col-12 col-xl-8">
+      <!-- Empty DB / server filter state -->
+      <div id="itemsEmptyState" class="card items-card border-0 shadow-sm p-5 text-center {% if items %}d-none{% endif %}">
+        <div class="fw-semibold text-dark mb-1">No items found</div>
+        <div class="small text-muted mb-3">Try clearing your filters or add a new SKU to get started.</div>
+        <div class="d-flex justify-content-center gap-2">
+          <a href="{{ url_for('items') }}" class="btn btn-sm btn-outline-secondary">Reset filters</a>
+          <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#itemModal">+ New item</button>
+        </div>
+      </div>
 
-                <div class="mt-3 mb-2 d-flex justify-content-between align-items-end mt-auto">
-                  <div>
-                    <div class="h5 mb-0">{{ on_hand }} <span class="text-muted small">{{ it.unit or '' }}</span></div>
-                    {% if reorder is not none %}
-                      <div class="small text-secondary">Reorder: {{ reorder }}</div>
-                      {% set pct = (on_hand / (reorder if reorder>0 else 1) * 100) | round(0) %}
-                      <div class="progress mt-1" style="height:8px;">
-                        <div class="progress-bar {% if on_hand <= reorder %}bg-danger{% else %}bg-success{% endif %}" role="progressbar" style="width: {{ [pct,100]|min }}%;" aria-valuenow="{{ pct }}" aria-valuemin="0" aria-valuemax="100"></div>
-                      </div>
-                    {% endif %}
-                  </div>
+      <!-- Empty client-side search state -->
+      <div id="itemsNoSearchMatch" class="card items-card border-0 shadow-sm p-4 text-center text-muted small d-none">
+        No visible items match your search text. Press <strong>Apply</strong> to search the full catalog.
+      </div>
 
-                  <div class="text-end">
-                    {% if endpoint_exists('item_detail') %}
-                      <a class="btn btn-sm btn-outline-primary mb-1" href="{{ url_for('item_detail', sku=it.sku) }}">Open</a>
+      <!-- Grid View -->
+      <div id="itemsGridView" class="{% if not items %}d-none{% endif %}">
+        <div id="itemsList" class="row g-3">
+          {% for it in items %}
+            <div class="col-12 col-sm-6 col-md-4 item-card"
+                 data-sku="{{ it.sku|lower }}"
+                 data-name="{{ it.name|lower }}"
+                 data-category="{{ (it.category or '')|lower }}">
+              <div class="card items-card item-tile h-100 border-0 shadow-sm">
+                <div class="item-status-bar {% if it.status == 'out' %}bar-out{% elif it.status == 'low' %}bar-low{% else %}bar-ok{% endif %}"></div>
+                <div class="card-body p-3 d-flex flex-column">
+                  <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                    <span class="sku-chip text-truncate" title="{{ it.sku }}">{{ it.sku }}</span>
+                    {% if it.status == 'out' %}
+                      <span class="badge bg-danger-subtle text-danger border border-danger-subtle flex-shrink-0">Out</span>
+                    {% elif it.status == 'low' %}
+                      <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle flex-shrink-0">Low</span>
                     {% else %}
-                      <a class="btn btn-sm btn-outline-primary mb-1" href="#">Open</a>
+                      <span class="badge bg-success-subtle text-success border border-success-subtle flex-shrink-0">OK</span>
                     {% endif %}
-                    <div>
+                  </div>
+
+                  <div class="fw-semibold text-dark item-name mb-1" title="{{ it.name }}">{{ it.name }}</div>
+                  <div class="small text-muted mb-3">
+                    {{ it.category or 'Uncategorized' }} &middot; {{ it.unit }}
+                  </div>
+
+                  <div class="mt-auto">
+                    <div class="d-flex justify-content-between align-items-baseline mb-1">
+                      <span class="h5 mb-0 fw-bold text-dark">
+                        {{ it.on_hand_display }}
+                        <span class="small fw-normal text-muted">{{ it.unit }}</span>
+                      </span>
+                      <span class="small text-muted">Min {{ it.reorder_display }}</span>
+                    </div>
+
+                    <div class="progress item-progress mb-3" role="progressbar" aria-valuenow="{{ it.pct }}" aria-valuemin="0" aria-valuemax="100">
+                      <div class="progress-bar {% if it.status == 'out' %}bg-danger{% elif it.status == 'low' %}bg-warning{% else %}bg-success{% endif %}"
+                           style="width: {{ it.pct }}%;"></div>
+                    </div>
+
+                    <div class="d-flex gap-1">
+                      {% if endpoint_exists('item_detail') %}
+                        <a class="btn btn-sm btn-outline-primary flex-grow-1" href="{{ url_for('item_detail', sku=it.sku) }}">Open</a>
+                      {% endif %}
+                      {% if endpoint_exists('adjust_stock') %}
+                        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('adjust_stock', sku=it.sku) }}">Adjust</a>
+                      {% endif %}
                       {% if endpoint_exists('receive') %}
-                        <a class="btn btn-sm btn-outline-success me-1" href="{{ url_for('receive', sku=it.sku) }}">Receive</a>
-                      {% else %}
-                        <a class="btn btn-sm btn-outline-success me-1" href="#">Receive</a>
+                        <a class="btn btn-sm btn-outline-success" href="{{ url_for('receive', sku=it.sku) }}" title="Receive stock">In</a>
                       {% endif %}
                       {% if endpoint_exists('issue') %}
-                        <a class="btn btn-sm btn-outline-warning" href="{{ url_for('issue', sku=it.sku) }}">Issue</a>
-                      {% else %}
-                        <a class="btn btn-sm btn-outline-warning" href="#">Issue</a>
+                        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('issue', sku=it.sku) }}" title="Issue stock">Out</a>
                       {% endif %}
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-        {% else %}
-          <div class="col-12">
-            <div class="alert alert-info mb-0">No items found for the selected filters.</div>
-          </div>
-        {% endfor %}
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Table View -->
+      <div id="itemsTableView" class="card items-card border-0 shadow-sm overflow-hidden d-none">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+              <tr class="small text-muted text-uppercase">
+                <th class="ps-3">Item / SKU</th>
+                <th>Category</th>
+                <th>Status</th>
+                <th class="text-end">On hand</th>
+                <th class="text-end">Reorder</th>
+                <th class="text-end pe-3">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="itemsTableBody">
+              {% for it in items %}
+                <tr class="item-row"
+                    data-sku="{{ it.sku|lower }}"
+                    data-name="{{ it.name|lower }}"
+                    data-category="{{ (it.category or '')|lower }}">
+                  <td class="ps-3">
+                    {% if endpoint_exists('item_detail') %}
+                      <a href="{{ url_for('item_detail', sku=it.sku) }}" class="fw-semibold text-dark text-decoration-none d-block">{{ it.name }}</a>
+                    {% else %}
+                      <span class="fw-semibold text-dark d-block">{{ it.name }}</span>
+                    {% endif %}
+                    <span class="sku-chip mt-1 d-inline-block">{{ it.sku }}</span>
+                  </td>
+                  <td class="small text-muted">{{ it.category or 'Uncategorized' }}</td>
+                  <td>
+                    {% if it.status == 'out' %}
+                      <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Out of stock</span>
+                    {% elif it.status == 'low' %}
+                      <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Low</span>
+                    {% else %}
+                      <span class="badge bg-success-subtle text-success border border-success-subtle">Healthy</span>
+                    {% endif %}
+                  </td>
+                  <td class="text-end text-nowrap fw-semibold">
+                    {{ it.on_hand_display }} <span class="small fw-normal text-muted">{{ it.unit }}</span>
+                  </td>
+                  <td class="text-end text-nowrap small text-muted">
+                    {{ it.reorder_display }} {{ it.unit }}
+                  </td>
+                  <td class="text-end text-nowrap pe-3">
+                    {% if endpoint_exists('item_detail') %}
+                      <a href="{{ url_for('item_detail', sku=it.sku) }}" class="btn btn-sm btn-outline-primary">Open</a>
+                    {% endif %}
+                    {% if endpoint_exists('adjust_stock') %}
+                      <a href="{{ url_for('adjust_stock', sku=it.sku) }}" class="btn btn-sm btn-outline-secondary">Adjust</a>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
-    <!-- Right: low stock alerts + recent movements -->
-    <div class="col-lg-4">
-      <div class="card mb-3 shadow-sm">
-        <div class="card-header d-flex justify-content-between align-items-center">
-          <strong>Low stock alerts</strong>
-          <span class="badge bg-danger">{{ low_alerts|length }}</span>
+    <!-- Right: Low stock alerts + Recent movements -->
+    <div class="col-12 col-xl-4 d-flex flex-column gap-3">
+      <!-- Low Stock Alerts -->
+      <div class="card items-card border-0 shadow-sm">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center">
+          <div class="d-flex align-items-center gap-2">
+            <h6 class="mb-0 fw-bold text-dark">Low Stock Alerts</h6>
+            <span class="badge rounded-pill {% if low_alerts %}bg-warning-subtle text-warning-emphasis border border-warning-subtle{% else %}bg-success-subtle text-success border border-success-subtle{% endif %}" id="itemsAlertBadge">
+              {{ low_alerts|length }}
+            </span>
+          </div>
+          {% if low_alerts %}
+            <small class="text-muted">Urgent first</small>
+          {% endif %}
         </div>
-        <div class="list-group list-group-flush">
+        <div class="list-group list-group-flush items-side-list" id="itemsAlertList">
           {% if low_alerts %}
             {% for it in low_alerts %}
-              <div class="list-group-item d-flex justify-content-between align-items-start">
-                <div>
-                  <div class="fw-bold">{{ it.name }}</div>
-                  <div class="small text-muted">{{ it.sku }} · {{ it.on_hand|default(0) }} {{ it.unit or '' }}</div>
-                </div>
-                <div class="text-end">
-                  <div class="small text-secondary">Reorder: {{ it.reorder_level }}</div>
-                  {% if endpoint_exists('item_detail') %}
-                    <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('item_detail', sku=it.sku) }}">View</a>
-                  {% else %}
-                    <a class="btn btn-sm btn-outline-primary mt-2" href="#">View</a>
-                  {% endif %}
+              <div class="list-group-item px-3 py-2">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                  <div class="min-w-0 flex-grow-1">
+                    <div class="fw-semibold text-dark small text-truncate" title="{{ it.name }}">{{ it.name }}</div>
+                    <div class="small text-muted">
+                      {{ it.sku }} &middot;
+                      <strong class="{% if it.status == 'out' %}text-danger{% else %}text-warning-emphasis{% endif %}">{{ it.on_hand_display }}</strong>
+                      / {{ it.reorder_display }} {{ it.unit }}
+                    </div>
+                  </div>
+                  <div class="d-flex gap-1 flex-shrink-0">
+                    {% if endpoint_exists('adjust_stock') %}
+                      <a class="btn btn-sm btn-outline-secondary py-0 px-2" href="{{ url_for('adjust_stock', sku=it.sku) }}">Adjust</a>
+                    {% endif %}
+                    {% if endpoint_exists('item_detail') %}
+                      <a class="btn btn-sm btn-outline-primary py-0 px-2" href="{{ url_for('item_detail', sku=it.sku) }}">View</a>
+                    {% endif %}
+                  </div>
                 </div>
               </div>
             {% endfor %}
           {% else %}
-            <div class="list-group-item">
-              <div class="text-muted">No reorder alerts. All items above reorder levels.</div>
+            <div class="list-group-item px-3 py-4 text-center small text-muted" id="itemsNoAlertsRow">
+              All visible items are above reorder levels.
             </div>
           {% endif %}
         </div>
       </div>
 
-      <div class="card shadow-sm">
-        <div class="card-header"><strong>Recent movements</strong></div>
-        <div class="card-body small">
+      <!-- Recent Movements -->
+      <div class="card items-card border-0 shadow-sm">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center">
+          <h6 class="mb-0 fw-bold text-dark">Recent Movements</h6>
+          {% if endpoint_exists('ledger') %}
+            <a href="{{ url_for('ledger') }}" class="small text-decoration-none">Full ledger &rarr;</a>
+          {% endif %}
+        </div>
+        <div class="list-group list-group-flush items-side-list">
           {% if recent_movements %}
-            <ul class="list-unstyled mb-0">
-              {% for m in recent_movements %}
-                <li class="mb-1"><strong>{{ m.when }}</strong> — <span class="text-monospace">{{ m.sku }}</span>: {{ m.qty }} ({{ m.txn_type }})</li>
-              {% endfor %}
-            </ul>
+            {% for m in recent_movements %}
+              <div class="list-group-item px-3 py-2">
+                <div class="d-flex justify-content-between align-items-center gap-2">
+                  <div class="min-w-0">
+                    <div class="d-flex align-items-center gap-2">
+                      {% if m.txn_type == 'RECEIVE' %}
+                        <span class="badge bg-success-subtle text-success border border-success-subtle mini-badge">IN</span>
+                      {% elif m.txn_type == 'ISSUE' %}
+                        <span class="badge bg-danger-subtle text-danger border border-danger-subtle mini-badge">OUT</span>
+                      {% elif m.txn_type == 'TRANSFER' %}
+                        <span class="badge bg-primary-subtle text-primary border border-primary-subtle mini-badge">XFER</span>
+                      {% else %}
+                        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle mini-badge">ADJ</span>
+                      {% endif %}
+                      {% if m.sku and endpoint_exists('item_detail') %}
+                        <a href="{{ url_for('item_detail', sku=m.sku) }}" class="small fw-semibold text-dark text-decoration-none text-truncate">{{ m.sku }}</a>
+                      {% else %}
+                        <span class="small fw-semibold text-dark text-truncate">{{ m.sku or '—' }}</span>
+                      {% endif %}
+                    </div>
+                    <div class="text-muted tiny-text mt-1">
+                      {{ m.ts or '—' }}{% if m.location %} &middot; {{ m.location }}{% endif %}
+                    </div>
+                  </div>
+                  <div class="small fw-semibold text-nowrap {% if m.qty > 0 %}text-success{% elif m.qty < 0 %}text-danger{% endif %}">
+                    {{ m.qty_display }}{% if m.unit %} <span class="fw-normal text-muted">{{ m.unit }}</span>{% endif %}
+                  </div>
+                </div>
+              </div>
+            {% endfor %}
           {% else %}
-            <div class="text-muted">No recent movements.</div>
+            <div class="list-group-item px-3 py-4 text-center small text-muted">
+              No recent movements recorded.
+            </div>
           {% endif %}
         </div>
       </div>
@@ -193,255 +458,707 @@
   </div>
 </div>
 
-{# New item modal (keeps your existing fields; JS below handles submission) #}
-<div class="modal fade" id="itemModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <form id="itemForm" class="p-3" novalidate>
-        <div class="modal-header">
-          <h6 class="modal-title">New item</h6>
+<!-- New Item Modal -->
+<div class="modal fade" id="itemModal" tabindex="-1" aria-labelledby="itemModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content border-0 shadow overflow-hidden" style="border-radius: 0.85rem;">
+      <div style="height: 4px; background: linear-gradient(90deg, #4f46e5, #0ea5e9);"></div>
+      <form id="itemForm" novalidate>
+        <div class="modal-header border-bottom">
+          <div>
+            <h6 class="modal-title fw-bold mb-0" id="itemModalLabel">Create New Item</h6>
+            <small class="text-muted">Starts at 0 on hand — receive stock after creating.</small>
+          </div>
           <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
         </div>
 
         <div class="modal-body">
-          <div class="mb-2">
-            <label class="form-label small">SKU *</label>
-            <input id="i_sku" name="sku" class="form-control" placeholder="SKU" required pattern="^[A-Za-z0-9_-]+$">
-            <div class="form-text small text-muted">Allowed: letters, numbers, dash, underscore.</div>
+          <div class="row g-3">
+            <div class="col-12 col-sm-5">
+              <label for="i_sku" class="form-label small fw-medium mb-1">SKU *</label>
+              <input id="i_sku" name="sku" class="form-control font-monospace" placeholder="e.g. COOK-OIL-5L" required pattern="^[A-Za-z0-9_-]+$">
+              <div class="form-text small">Letters, numbers, <code>-</code>, <code>_</code></div>
+            </div>
+
+            <div class="col-12 col-sm-7">
+              <label for="i_name" class="form-label small fw-medium mb-1">Item name *</label>
+              <input id="i_name" name="name" class="form-control" placeholder="e.g. Cooking Oil 5L" required>
+            </div>
+
+            <div class="col-12 col-sm-6">
+              <label for="i_unit_select" class="form-label small fw-medium mb-1">Unit *</label>
+              <select id="i_unit_select" class="form-select" name="unit_select">
+                {% for u in units or ['pcs'] %}
+                  <option value="{{ u }}" {% if u == 'pcs' %}selected{% endif %}>{{ u }}</option>
+                {% endfor %}
+                <option value="__other__">Other…</option>
+              </select>
+              <input id="i_unit_other" name="unit_other" class="form-control form-control-sm mt-2 d-none" placeholder="Custom unit (e.g. jerrycan)">
+            </div>
+
+            <div class="col-12 col-sm-6">
+              <label for="i_cat_select" class="form-label small fw-medium mb-1">Category *</label>
+              <select id="i_cat_select" class="form-select" name="category_select">
+                <option value="">Select category...</option>
+                {% for cname in modal_categories or [] %}
+                  <option value="{{ cname }}" {% if selected_category and selected_category.lower() == cname.lower() %}selected{% endif %}>{{ cname }}</option>
+                {% endfor %}
+                <option value="__other__">Other…</option>
+              </select>
+              <input id="i_cat_other" name="category_other" class="form-control form-control-sm mt-2 d-none" placeholder="Custom category name">
+            </div>
+
+            <div class="col-12">
+              <label for="i_reorder" class="form-label small fw-medium mb-1">Reorder level</label>
+              <input id="i_reorder" name="reorder_level" type="number" step="any" min="0"
+                     class="form-control" placeholder="Leave blank for default ({{ default_threshold }})">
+              <div class="form-text small">Triggers low-stock alerts when on hand is at or below this quantity.</div>
+            </div>
           </div>
 
-          <div class="mb-2">
-            <label class="form-label small">Name *</label>
-            <input id="i_name" name="name" class="form-control" placeholder="Name" required>
-          </div>
-
-          <div class="mb-2">
-            <label class="form-label small">Unit</label>
-            <select id="i_unit_select" class="form-select" name="unit_select">
-              {% for u in units %}
-                <option value="{{ u }}" {% if u == 'pcs' %}selected{% endif %}>{{ u }}</option>
-              {% endfor %}
-              <option value="__other__">Other…</option>
-            </select>
-            <input id="i_unit_other" name="unit_other" class="form-control mt-2 d-none" placeholder="Enter custom unit (e.g. jerrycan)">
-          </div>
-
-          <div class="mb-2">
-            <label class="form-label small">Category</label>
-            <select id="i_cat_select" class="form-select" name="category_select">
-              {% for c in categories %}
-                {% set cname = c.name if c.name is defined else c %}
-                <option value="{{ cname }}" {% if cname == selected_category %}selected{% endif %}>{{ cname }}</option>
-              {% endfor %}
-              <option value="__other__">Other…</option>
-            </select>
-            <input id="i_cat_other" name="category_other" class="form-control mt-2 d-none" placeholder="Enter custom category">
-          </div>
-
-          <div class="mb-2">
-            <label class="form-label small">Reorder level</label>
-            <input id="i_reorder" name="reorder_level" type="number" class="form-control" value="0" min="0">
-          </div>
-
-          <div id="itemFormAlert" class="alert alert-danger d-none" role="alert"></div>
+          <div id="itemFormAlert" class="alert alert-danger py-2 px-3 small d-none mt-3 mb-0" role="alert"></div>
         </div>
 
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save</button>
+        <div class="modal-footer bg-light border-top">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary px-4 fw-semibold" id="saveItemBtn">Save item</button>
         </div>
       </form>
     </div>
   </div>
 </div>
 
-{# Client JS: filter behavior, category auto-submit, clear button, modal helpers, AJAX create item, and client-side search #}
+<script id="items-meta-seed" type="application/json">{{ {
+  'stats': stats,
+  'defaultThreshold': default_threshold,
+  'selectedCategory': selected_category or '',
+  'activeFilterCategory': filters.category if filters else '',
+  'activeFilterStatus': filters.status if filters else '',
+}|tojson }}</script>
+
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-  // Elements
+  // Strip any stale listeners attached to #itemForm by a shared app.js
+  (function stripForeignHandlers() {
+    const oldForm = document.getElementById('itemForm');
+    if (!oldForm) return;
+    const newForm = oldForm.cloneNode(true);
+    oldForm.parentNode.replaceChild(newForm, oldForm);
+  })();
+
+  const ROUTES = {
+    apiItems: {{ url_for('api_create_item')|tojson }},
+    itemBase: {{ (url_for('item_detail', sku='__SKU__') if endpoint_exists('item_detail') else '')|tojson }},
+    adjustBase: {{ (url_for('adjust_stock', sku='__SKU__') if endpoint_exists('adjust_stock') else '')|tojson }},
+    receiveUrl: {{ (url_for('receive') if endpoint_exists('receive') else '')|tojson }},
+    issueUrl: {{ (url_for('issue') if endpoint_exists('issue') else '')|tojson }},
+  };
+
+  let meta = { stats: { active_skus: 0, total_skus: 0, low_alerts: 0, low_only: 0, out_of_stock: 0, healthy: 0 } };
+  try {
+    meta = JSON.parse(document.getElementById('items-meta-seed').textContent || '{}');
+  } catch (e) {}
+  const liveStats = Object.assign({
+    active_skus: 0, total_skus: 0, low_alerts: 0, low_only: 0, out_of_stock: 0, healthy: 0
+  }, meta.stats || {});
+
+  const VIEW_KEY = 'wms_items_view_mode';
+  const SKU_RE = /^[A-Za-z0-9_-]+$/;
+
   const filterForm = document.getElementById('itemsFilterForm');
-  const categorySelect = document.getElementById('categoryFilter');
-  const clearBtn = document.getElementById('clearFilters');
   const searchInput = document.getElementById('itemSearch');
-  const itemsGrid = document.getElementById('itemsList');
+  const categorySelect = document.getElementById('categoryFilter');
+  const statusSelect = document.getElementById('statusFilter');
+  const sortSelect = document.getElementById('sortFilter');
+  const clearBtn = document.getElementById('clearFilters');
 
-  // Auto-submit when category changes
-  if (categorySelect) {
-    categorySelect.addEventListener('change', () => filterForm.submit());
-  }
+  const gridView = document.getElementById('itemsGridView');
+  const tableView = document.getElementById('itemsTableView');
+  const itemsList = document.getElementById('itemsList');
+  const tableBody = document.getElementById('itemsTableBody');
+  const emptyState = document.getElementById('itemsEmptyState');
+  const noMatchBox = document.getElementById('itemsNoSearchMatch');
+  const viewGridBtn = document.getElementById('viewGridBtn');
+  const viewTableBtn = document.getElementById('viewTableBtn');
 
-  // Clear filters
-  if (clearBtn) {
-    clearBtn.addEventListener('click', () => {
-      const q = filterForm.querySelector('[name="q"]');
-      const cat = filterForm.querySelector('[name="category"]');
-      if (q) q.value = '';
-      if (cat) cat.value = '';
-      filterForm.submit();
-    });
-  }
+  const toastEl = document.getElementById('itemsPageToast');
+  const toastText = document.getElementById('itemsPageToastText');
+  const toastClose = document.getElementById('itemsToastClose');
 
-  // Client-side instant search (filters visible cards)
-  function filterCardsByQuery(q) {
-    const query = (q || '').trim().toLowerCase();
-    Array.from(document.querySelectorAll('.item-card')).forEach(c => {
-      const sku = c.dataset.sku || '';
-      const name = c.dataset.name || '';
-      c.style.display = (query === '' || sku.includes(query) || name.includes(query)) ? '' : 'none';
-    });
-  }
-  if (searchInput) {
-    searchInput.addEventListener('input', (e) => filterCardsByQuery(e.target.value));
-  }
-
-  // Modal: show/hide "Other" inputs for unit/category
+  const modalEl = document.getElementById('itemModal');
+  const itemForm = document.getElementById('itemForm');
+  const skuInput = document.getElementById('i_sku');
+  const nameInput = document.getElementById('i_name');
   const unitSelect = document.getElementById('i_unit_select');
   const unitOther = document.getElementById('i_unit_other');
   const catSelect = document.getElementById('i_cat_select');
   const catOther = document.getElementById('i_cat_other');
-  const itemForm = document.getElementById('itemForm');
+  const reorderInput = document.getElementById('i_reorder');
   const alertBox = document.getElementById('itemFormAlert');
-  const itemModalEl = document.getElementById('itemModal');
-  const bsModal = itemModalEl ? bootstrap.Modal.getOrCreateInstance(itemModalEl) : null;
+  const saveBtn = document.getElementById('saveItemBtn');
 
+  const bsModal = (modalEl && typeof bootstrap !== 'undefined')
+    ? bootstrap.Modal.getOrCreateInstance(modalEl)
+    : null;
+
+  let isSubmitting = false;
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function skuUrl(tpl, sku) {
+    return tpl ? tpl.replace('__SKU__', encodeURIComponent(sku)) : '#';
+  }
+
+  function querySkuUrl(base, sku) {
+    if (!base) return '#';
+    return base + (base.includes('?') ? '&' : '?') + 'sku=' + encodeURIComponent(sku);
+  }
+
+  function getCsrfToken() {
+    const m = document.querySelector('meta[name="csrf-token"]');
+    return m ? m.getAttribute('content') : null;
+  }
+
+  function showToast(msg) {
+    toastText.textContent = msg;
+    toastEl.classList.remove('d-none');
+  }
+
+  if (toastClose) {
+    toastClose.addEventListener('click', () => toastEl.classList.add('d-none'));
+  }
+
+  // Grid / Table View Mode
+  function setViewMode(mode) {
+    const useTable = mode === 'table';
+    const hasItems = itemsList.querySelectorAll('.item-card').length > 0;
+    if (hasItems) {
+      gridView.classList.toggle('d-none', useTable);
+      tableView.classList.toggle('d-none', !useTable);
+    } else {
+      gridView.classList.add('d-none');
+      tableView.classList.add('d-none');
+    }
+    viewGridBtn.classList.toggle('active', !useTable);
+    viewTableBtn.classList.toggle('active', useTable);
+    try { localStorage.setItem(VIEW_KEY, useTable ? 'table' : 'grid'); } catch (e) {}
+  }
+
+  let savedView = 'grid';
+  try { savedView = localStorage.getItem(VIEW_KEY) || 'grid'; } catch (e) {}
+  setViewMode(savedView);
+
+  viewGridBtn.addEventListener('click', () => setViewMode('grid'));
+  viewTableBtn.addEventListener('click', () => setViewMode('table'));
+
+  // Filter toolbar actions
+  [categorySelect, statusSelect, sortSelect].forEach(sel => {
+    if (sel) sel.addEventListener('change', () => filterForm.submit());
+  });
+
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      if (searchInput) searchInput.value = '';
+      if (categorySelect) categorySelect.value = '';
+      if (statusSelect) statusSelect.value = '';
+      if (sortSelect) sortSelect.value = 'name';
+      filterForm.submit();
+    });
+  }
+
+  // Instant client-side search across BOTH Grid & Table views
+  function applyInstantSearch(raw) {
+    const q = (raw || '').trim().toLowerCase();
+    const cards = Array.from(itemsList.querySelectorAll('.item-card'));
+    const rows = Array.from(tableBody.querySelectorAll('.item-row'));
+    let visible = 0;
+
+    cards.forEach(card => {
+      const match = !q
+        || (card.dataset.sku || '').includes(q)
+        || (card.dataset.name || '').includes(q)
+        || (card.dataset.category || '').includes(q);
+      card.classList.toggle('d-none', !match);
+      if (match) visible++;
+    });
+
+    rows.forEach(row => {
+      const match = !q
+        || (row.dataset.sku || '').includes(q)
+        || (row.dataset.name || '').includes(q)
+        || (row.dataset.category || '').includes(q);
+      row.classList.toggle('d-none', !match);
+    });
+
+    noMatchBox.classList.toggle('d-none', !(cards.length > 0 && visible === 0));
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener('input', e => applyInstantSearch(e.target.value));
+  }
+
+  // Modal "Other..." toggles
   function toggleOther(selectEl, otherEl) {
     if (!selectEl || !otherEl) return;
-    otherEl.classList.toggle('d-none', selectEl.value !== '__other__');
-    if (selectEl.value !== '__other__') otherEl.value = '';
+    const show = selectEl.value === '__other__';
+    otherEl.classList.toggle('d-none', !show);
+    if (!show) otherEl.value = '';
   }
-  if (unitSelect) unitSelect.addEventListener('change', () => toggleOther(unitSelect, unitOther));
-  if (catSelect) catSelect.addEventListener('change', () => toggleOther(catSelect, catOther));
+  unitSelect.addEventListener('change', () => toggleOther(unitSelect, unitOther));
+  catSelect.addEventListener('change', () => toggleOther(catSelect, catOther));
 
-  if (itemModalEl) {
-    itemModalEl.addEventListener('show.bs.modal', function () {
+  if (modalEl) {
+    modalEl.addEventListener('show.bs.modal', function () {
+      itemForm.reset();
+      if (meta.selectedCategory) {
+        Array.from(catSelect.options).forEach(opt => {
+          opt.selected = opt.value.toLowerCase() === meta.selectedCategory.toLowerCase();
+        });
+      }
       toggleOther(unitSelect, unitOther);
       toggleOther(catSelect, catOther);
-      if (alertBox) { alertBox.classList.add('d-none'); alertBox.textContent = ''; }
-      itemForm.reset();
+      alertBox.classList.add('d-none');
+      alertBox.textContent = '';
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save item';
     });
+    modalEl.addEventListener('shown.bs.modal', () => skuInput.focus());
   }
 
-  // Helper to escape HTML for inserted cards
-  function escapeHtml(str) {
-    if (!str) return '';
-    return String(str).replace(/[&<>"']/g, function (m) {
-      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m];
-    });
-  }
-
-  // Create card DOM from item object returned by server
-  function createCardHtml(item) {
-    const col = document.createElement('div');
-    col.className = 'col-12 col-sm-6 col-md-4 item-card';
+  // Safe DOM builders for newly created items
+  function buildGridCard(item) {
+    const col = makeEl('div', 'col-12 col-sm-6 col-md-4 item-card');
     col.dataset.sku = (item.sku || '').toLowerCase();
     col.dataset.name = (item.name || '').toLowerCase();
     col.dataset.category = (item.category || '').toLowerCase();
-    const on_hand = item.on_hand || 0;
-    const reorder = (item.reorder_level !== undefined && item.reorder_level !== null) ? item.reorder_level : null;
-    const below = (reorder !== null && on_hand <= reorder);
-    col.innerHTML = `
-      <div class="card h-100 shadow-sm">
-        <div class="card-body d-flex flex-column">
-          <div class="d-flex justify-content-between align-items-start">
-            <div class="me-2">
-              <div class="fw-bold text-truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
-              <div class="text-muted small">${escapeHtml(item.sku)}${item.unit ? ' · ' + escapeHtml(item.unit) : ''}${item.category ? ' · ' + escapeHtml(item.category) : ''}</div>
-            </div>
-            ${below ? '<span class="badge bg-danger small ms-2">Low</span>' : (reorder !== null ? '<span class="badge bg-success small ms-2">OK</span>' : '')}
-          </div>
 
-          <div class="mt-3 mb-2 d-flex justify-content-between align-items-end mt-auto">
-            <div>
-              <div class="h5 mb-0">${on_hand} <span class="text-muted small">${escapeHtml(item.unit || '')}</span></div>
-              ${reorder !== null ? '<div class="small text-secondary">Reorder: ' + (reorder || 0) + '</div>' : ''}
-            </div>
+    const status = item.status || 'out';
+    const card = makeEl('div', 'card items-card item-tile h-100 border-0 shadow-sm');
+    card.appendChild(makeEl('div', 'item-status-bar ' + (status === 'out' ? 'bar-out' : (status === 'low' ? 'bar-low' : 'bar-ok'))));
 
-            <div class="text-end">
-              <a class="btn btn-sm btn-outline-primary mb-1" href="/item/${encodeURIComponent(item.sku)}">Open</a>
-              <div>
-                <a class="btn btn-sm btn-outline-success me-1" href="/receive/${encodeURIComponent(item.sku)}">Receive</a>
-                <a class="btn btn-sm btn-outline-warning" href="/issue/${encodeURIComponent(item.sku)}">Issue</a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    const body = makeEl('div', 'card-body p-3 d-flex flex-column');
+    const top = makeEl('div', 'd-flex justify-content-between align-items-start gap-2 mb-1');
+    const skuChip = makeEl('span', 'sku-chip text-truncate', item.sku);
+    skuChip.title = item.sku;
+    top.appendChild(skuChip);
+
+    const badgeCls = status === 'out'
+      ? 'badge bg-danger-subtle text-danger border border-danger-subtle flex-shrink-0'
+      : (status === 'low'
+        ? 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle flex-shrink-0'
+        : 'badge bg-success-subtle text-success border border-success-subtle flex-shrink-0');
+    top.appendChild(makeEl('span', badgeCls, status === 'out' ? 'Out' : (status === 'low' ? 'Low' : 'OK')));
+    body.appendChild(top);
+
+    const nameEl = makeEl('div', 'fw-semibold text-dark item-name mb-1', item.name);
+    nameEl.title = item.name;
+    body.appendChild(nameEl);
+    body.appendChild(makeEl('div', 'small text-muted mb-3', `${item.category || 'Uncategorized'} · ${item.unit || 'pcs'}`));
+
+    const foot = makeEl('div', 'mt-auto');
+    const nums = makeEl('div', 'd-flex justify-content-between align-items-baseline mb-1');
+    const handEl = makeEl('span', 'h5 mb-0 fw-bold text-dark', (item.on_hand_display ?? '0') + ' ');
+    handEl.appendChild(makeEl('span', 'small fw-normal text-muted', item.unit || 'pcs'));
+    nums.appendChild(handEl);
+    nums.appendChild(makeEl('span', 'small text-muted', 'Min ' + (item.reorder_display ?? '0')));
+    foot.appendChild(nums);
+
+    const prog = makeEl('div', 'progress item-progress mb-3');
+    const pBar = makeEl('div', 'progress-bar ' + (status === 'out' ? 'bg-danger' : (status === 'low' ? 'bg-warning' : 'bg-success')));
+    pBar.style.width = (item.pct || 0) + '%';
+    prog.appendChild(pBar);
+    foot.appendChild(prog);
+
+    const actions = makeEl('div', 'd-flex gap-1');
+    if (ROUTES.itemBase) {
+      const aOpen = makeEl('a', 'btn btn-sm btn-outline-primary flex-grow-1', 'Open');
+      aOpen.href = skuUrl(ROUTES.itemBase, item.sku);
+      actions.appendChild(aOpen);
+    }
+    if (ROUTES.adjustBase) {
+      const aAdj = makeEl('a', 'btn btn-sm btn-outline-secondary', 'Adjust');
+      aAdj.href = skuUrl(ROUTES.adjustBase, item.sku);
+      actions.appendChild(aAdj);
+    }
+    if (ROUTES.receiveUrl) {
+      const aIn = makeEl('a', 'btn btn-sm btn-outline-success', 'In');
+      aIn.href = querySkuUrl(ROUTES.receiveUrl, item.sku);
+      aIn.title = 'Receive stock';
+      actions.appendChild(aIn);
+    }
+    if (ROUTES.issueUrl) {
+      const aOut = makeEl('a', 'btn btn-sm btn-outline-danger', 'Out');
+      aOut.href = querySkuUrl(ROUTES.issueUrl, item.sku);
+      aOut.title = 'Issue stock';
+      actions.appendChild(aOut);
+    }
+    foot.appendChild(actions);
+    body.appendChild(foot);
+    card.appendChild(body);
+    col.appendChild(card);
     return col;
   }
 
-  // Submit new item via AJAX to /api/items and insert card on success
-  if (itemForm) {
-    itemForm.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!alertBox) return;
-      alertBox.classList.add('d-none');
-      alertBox.textContent = '';
+  function buildTableRow(item) {
+    const tr = makeEl('tr', 'item-row');
+    tr.dataset.sku = (item.sku || '').toLowerCase();
+    tr.dataset.name = (item.name || '').toLowerCase();
+    tr.dataset.category = (item.category || '').toLowerCase();
 
-      const sku = (itemForm.querySelector('[name="sku"]').value || '').trim();
-      const name = (itemForm.querySelector('[name="name"]').value || '').trim();
-      const unit = (unitSelect && unitSelect.value === '__other__') ? (unitOther.value || '').trim() : (unitSelect ? unitSelect.value : 'pcs');
-      const category = (catSelect && catSelect.value === '__other__') ? (catOther.value || '').trim() : (catSelect ? catSelect.value : '');
-      const reorder_raw = itemForm.querySelector('[name="reorder_level"]').value;
-      const reorder_level = reorder_raw === '' ? null : Number(reorder_raw);
+    const tdItem = makeEl('td', 'ps-3');
+    if (ROUTES.itemBase) {
+      const a = makeEl('a', 'fw-semibold text-dark text-decoration-none d-block', item.name);
+      a.href = skuUrl(ROUTES.itemBase, item.sku);
+      tdItem.appendChild(a);
+    } else {
+      tdItem.appendChild(makeEl('span', 'fw-semibold text-dark d-block', item.name));
+    }
+    tdItem.appendChild(makeEl('span', 'sku-chip mt-1 d-inline-block', item.sku));
+    tr.appendChild(tdItem);
 
-      if (!sku || !name) {
-        alertBox.textContent = 'SKU and Name are required.';
-        alertBox.classList.remove('d-none');
-        return;
-      }
-      if (!unit) {
-        alertBox.textContent = 'Please select or enter a Unit.';
-        alertBox.classList.remove('d-none');
-        return;
-      }
-      if (!category) {
-        alertBox.textContent = 'Please select or enter a Category.';
-        alertBox.classList.remove('d-none');
-        return;
-      }
+    tr.appendChild(makeEl('td', 'small text-muted', item.category || 'Uncategorized'));
 
-      const payload = { sku, name, unit, category, reorder_level };
+    const tdStatus = document.createElement('td');
+    const st = item.status || 'out';
+    tdStatus.appendChild(makeEl(
+      'span',
+      st === 'out'
+        ? 'badge bg-danger-subtle text-danger border border-danger-subtle'
+        : (st === 'low'
+          ? 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle'
+          : 'badge bg-success-subtle text-success border border-success-subtle'),
+      st === 'out' ? 'Out of stock' : (st === 'low' ? 'Low' : 'Healthy')
+    ));
+    tr.appendChild(tdStatus);
 
-      fetch('/api/items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-      .then(async res => {
-        const data = await res.json().catch(()=>null);
-        if (!res.ok) {
-          const msg = data && data.message ? data.message : 'Failed to create item';
-          throw new Error(msg);
-        }
-        return data;
-      })
-      .then(result => {
-        if (result && result.status === 'ok' && result.item) {
-          const newCard = createCardHtml(result.item);
-          if (itemsGrid) itemsGrid.insertBefore(newCard, itemsGrid.firstChild);
-          if (bsModal) bsModal.hide();
-        } else {
-          throw new Error((result && result.message) || 'Unexpected response from server');
-        }
-      })
-      .catch(err => {
-        alertBox.textContent = err.message || 'Server error';
-        alertBox.classList.remove('d-none');
-      });
-    });
+    const tdHand = makeEl('td', 'text-end text-nowrap fw-semibold', (item.on_hand_display ?? '0') + ' ');
+    tdHand.appendChild(makeEl('span', 'small fw-normal text-muted', item.unit || 'pcs'));
+    tr.appendChild(tdHand);
+
+    tr.appendChild(makeEl('td', 'text-end text-nowrap small text-muted', `${item.reorder_display ?? '0'} ${item.unit || 'pcs'}`));
+
+    const tdAct = makeEl('td', 'text-end text-nowrap pe-3');
+    if (ROUTES.itemBase) {
+      const aOpen = makeEl('a', 'btn btn-sm btn-outline-primary me-1', 'Open');
+      aOpen.href = skuUrl(ROUTES.itemBase, item.sku);
+      tdAct.appendChild(aOpen);
+    }
+    if (ROUTES.adjustBase) {
+      const aAdj = makeEl('a', 'btn btn-sm btn-outline-secondary', 'Adjust');
+      aAdj.href = skuUrl(ROUTES.adjustBase, item.sku);
+      tdAct.appendChild(aAdj);
+    }
+    tr.appendChild(tdAct);
+    return tr;
   }
+
+  function appendLowAlert(item) {
+    if (!item || (item.status !== 'out' && item.status !== 'low')) return;
+    const list = document.getElementById('itemsAlertList');
+    const noRow = document.getElementById('itemsNoAlertsRow');
+    if (noRow) noRow.remove();
+
+    const row = makeEl('div', 'list-group-item px-3 py-2');
+    const outer = makeEl('div', 'd-flex justify-content-between align-items-start gap-2');
+    const left = makeEl('div', 'min-w-0 flex-grow-1');
+    const nm = makeEl('div', 'fw-semibold text-dark small text-truncate', item.name);
+    nm.title = item.name;
+    left.appendChild(nm);
+
+    const sub = makeEl('div', 'small text-muted');
+    sub.appendChild(document.createTextNode(`${item.sku} · `));
+    sub.appendChild(makeEl('strong', item.status === 'out' ? 'text-danger' : 'text-warning-emphasis', item.on_hand_display ?? '0'));
+    sub.appendChild(document.createTextNode(` / ${item.reorder_display ?? '0'} ${item.unit || 'pcs'}`));
+    left.appendChild(sub);
+
+    const acts = makeEl('div', 'd-flex gap-1 flex-shrink-0');
+    if (ROUTES.adjustBase) {
+      const aAdj = makeEl('a', 'btn btn-sm btn-outline-secondary py-0 px-2', 'Adjust');
+      aAdj.href = skuUrl(ROUTES.adjustBase, item.sku);
+      acts.appendChild(aAdj);
+    }
+    if (ROUTES.itemBase) {
+      const aVw = makeEl('a', 'btn btn-sm btn-outline-primary py-0 px-2', 'View');
+      aVw.href = skuUrl(ROUTES.itemBase, item.sku);
+      acts.appendChild(aVw);
+    }
+
+    outer.appendChild(left);
+    outer.appendChild(acts);
+    row.appendChild(outer);
+    list.insertBefore(row, list.firstChild);
+  }
+
+  function updateCountersForNewItem(item) {
+    liveStats.active_skus += 1;
+    liveStats.total_skus += 1;
+    if (item.status === 'out') {
+      liveStats.low_alerts += 1;
+      liveStats.out_of_stock += 1;
+    } else if (item.status === 'low') {
+      liveStats.low_alerts += 1;
+      liveStats.low_only += 1;
+    } else {
+      liveStats.healthy += 1;
+    }
+
+    document.getElementById('itemsStatActive').textContent = String(liveStats.active_skus);
+    document.getElementById('itemsStatTotalSub').textContent =
+      liveStats.total_skus !== liveStats.active_skus ? `of ${liveStats.total_skus} total` : 'In catalog';
+
+    const lowEl = document.getElementById('itemsStatLow');
+    lowEl.textContent = String(liveStats.low_alerts);
+    lowEl.classList.toggle('text-warning-emphasis', liveStats.low_alerts > 0);
+    lowEl.classList.toggle('text-success', liveStats.low_alerts <= 0);
+    document.getElementById('itemsAlertKpiCard').classList.toggle('has-alert', liveStats.low_alerts > 0);
+    document.getElementById('itemsStatAlertSub').textContent = liveStats.low_alerts > 0
+      ? `${liveStats.low_only} low · ${liveStats.out_of_stock} out`
+      : 'All healthy';
+
+    document.getElementById('itemsStatHealthy').textContent = String(liveStats.healthy);
+
+    const badge = document.getElementById('itemsAlertBadge');
+    badge.textContent = String(liveStats.low_alerts);
+    badge.className = 'badge rounded-pill ' + (
+      liveStats.low_alerts > 0
+        ? 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'
+        : 'bg-success-subtle text-success border border-success-subtle'
+    );
+  }
+
+  // AJAX Create Item
+  itemForm.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (isSubmitting) return;
+
+    alertBox.classList.add('d-none');
+    alertBox.textContent = '';
+
+    const sku = skuInput.value.trim();
+    const name = nameInput.value.trim();
+    const unit = unitSelect.value === '__other__' ? unitOther.value.trim() : unitSelect.value.trim();
+    const category = catSelect.value === '__other__' ? catOther.value.trim() : catSelect.value.trim();
+    const rawReorder = reorderInput.value.trim();
+
+    if (!sku || !name) {
+      alertBox.textContent = 'SKU and item name are required.';
+      alertBox.classList.remove('d-none');
+      return;
+    }
+    if (!SKU_RE.test(sku)) {
+      alertBox.textContent = 'SKU may only contain letters, numbers, hyphens, and underscores.';
+      alertBox.classList.remove('d-none');
+      skuInput.focus();
+      return;
+    }
+    if (sku.toLowerCase() === 'adjust') {
+      alertBox.textContent = '"adjust" is a reserved name. Please choose another SKU.';
+      alertBox.classList.remove('d-none');
+      skuInput.focus();
+      return;
+    }
+    if (!unit) {
+      alertBox.textContent = 'Please select or enter a unit.';
+      alertBox.classList.remove('d-none');
+      return;
+    }
+    if (!category) {
+      alertBox.textContent = 'Please select or enter a category.';
+      alertBox.classList.remove('d-none');
+      return;
+    }
+
+    let reorder_level = null;
+    if (rawReorder !== '') {
+      const n = Number(rawReorder);
+      if (!Number.isFinite(n) || n < 0) {
+        alertBox.textContent = 'Reorder level must be 0 or greater.';
+        alertBox.classList.remove('d-none');
+        reorderInput.focus();
+        return;
+      }
+      reorder_level = n;
+    }
+
+    isSubmitting = true;
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+
+    try {
+      const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+      const csrf = getCsrfToken();
+      if (csrf) headers['X-CSRFToken'] = csrf;
+
+      const res = await fetch(ROUTES.apiItems, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({ sku, name, unit, category, reorder_level })
+      });
+
+      const raw = await res.text();
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch (parseErr) {
+        throw new Error(`Server returned ${res.status} ${res.statusText} (not JSON).`);
+      }
+
+      if (!res.ok || !data || data.status !== 'ok' || !data.item) {
+        throw new Error((data && data.message) || 'Failed to create item.');
+      }
+
+      emptyState.classList.add('d-none');
+      itemsList.insertBefore(buildGridCard(data.item), itemsList.firstChild);
+      tableBody.insertBefore(buildTableRow(data.item), tableBody.firstChild);
+      setViewMode(localStorage.getItem(VIEW_KEY) || 'grid');
+      appendLowAlert(data.item);
+      updateCountersForNewItem(data.item);
+      if (searchInput && searchInput.value.trim()) applyInstantSearch(searchInput.value);
+
+      if (bsModal) bsModal.hide();
+      showToast(`Item ${data.item.sku} (${data.item.name}) added to the catalog.`);
+    } catch (err) {
+      alertBox.textContent = err.message || 'Server error creating item.';
+      alertBox.classList.remove('d-none');
+    } finally {
+      isSubmitting = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save item';
+    }
+  });
 });
 </script>
 
-{# Optional small inline styles to keep layout tidy if your CSS file doesn't include them #}
 <style>
-.summary-card { border-radius: 8px; }
-.card.shadow-sm { box-shadow: 0 6px 18px rgba(18, 38, 63, 0.04); border: 1px solid rgba(0,0,0,0.04); }
-.item-card .card { border-radius: 8px; }
-.item-card .fw-bold { font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
-.progress { background: #f1f3f5; }
-.display-6 { font-size: 1.6rem; }
-.text-monospace { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, "Roboto Mono", monospace; }
+.items-page .items-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.items-page .items-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+
+/* KPI cards */
+.items-page .kpi-card {
+  position: relative;
+  overflow: hidden;
+}
+.items-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.items-page .kpi-indigo::before { background: #4f46e5; }
+.items-page .kpi-sky::before { background: #0ea5e9; }
+.items-page .kpi-amber::before { background: #f59e0b; }
+.items-page .kpi-emerald::before { background: #10b981; }
+.items-page .kpi-amber.has-alert { border-color: #fcd34d !important; }
+.items-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.items-page .kpi-value {
+  font-size: 1.7rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.items-page .kpi-sub {
+  font-size: 0.76rem;
+  color: #64748b;
+  margin-top: 0.2rem;
+}
+.items-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.items-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+.items-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.items-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+.items-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+
+/* View toggle */
+.items-page .view-btn.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+/* Item grid cards */
+.items-page .item-tile {
+  overflow: hidden;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.items-page .item-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 0.5rem 1.25rem rgba(15, 23, 42, 0.08) !important;
+}
+.items-page .item-status-bar {
+  height: 3px;
+}
+.items-page .bar-ok { background: #10b981; }
+.items-page .bar-low { background: #f59e0b; }
+.items-page .bar-out { background: #ef4444; }
+.items-page .item-name {
+  font-size: 0.96rem;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.items-page .sku-chip {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 0.15em 0.45em;
+  max-width: 100%;
+}
+.items-page .item-progress {
+  height: 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+
+/* Right panels */
+.items-page .items-side-list {
+  max-height: 360px;
+  overflow-y: auto;
+}
+.items-page .mini-badge {
+  font-size: 0.62rem;
+  padding: 0.2em 0.45em;
+}
+.items-page .tiny-text {
+  font-size: 0.72rem;
+}
+
+@media (max-width: 575.98px) {
+  .items-page .kpi-value {
+    font-size: 1.4rem;
+  }
+}
 </style>
 {% endblock %}

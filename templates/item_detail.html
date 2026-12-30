@@ -1,49 +1,340 @@
 {% extends "layout.html" %}
+{% block title %}{{ item.sku }} — {{ item.name }}{% endblock %}
+
 {% block content %}
-<div class="container-fluid">
-  <div class="d-flex justify-content-between align-items-start mb-3">
+<div class="container-fluid py-2 item-detail-page">
+
+  <!-- Breadcrumb & Header -->
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-3">
     <div>
-      <h5 class="mb-0">{{ sku }}</h5>
-      <small class="text-muted">Item details</small>
+      <div class="small text-muted mb-1">
+        {% if endpoint_exists('items') %}
+          <a href="{{ url_for('items') }}" class="text-decoration-none text-muted">Items</a>
+        {% else %}
+          <span>Items</span>
+        {% endif %}
+        <span class="mx-1">/</span>
+        <span class="text-dark fw-medium">{{ item.sku }}</span>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold detail-title">{{ item.name }}</h4>
+        <span class="sku-chip">{{ item.sku }}</span>
+        {% if item.status == 'out' %}
+          <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Out of stock</span>
+        {% elif item.status == 'low' %}
+          <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Low stock</span>
+        {% else %}
+          <span class="badge bg-success-subtle text-success border border-success-subtle">Healthy</span>
+        {% endif %}
+      </div>
+      <div class="small text-muted mt-1">
+        {{ item.category or 'Uncategorized' }} &middot; Unit: {{ item.unit }}
+      </div>
     </div>
-    <div>
+
+    <div class="d-flex flex-wrap gap-2">
       {% if endpoint_exists('adjust_stock') %}
-        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('adjust_stock', sku=sku) }}">Adjust stock</a>
-      {% else %}
-        <button class="btn btn-sm btn-outline-secondary" disabled>Adjust stock</button>
+        <a class="btn btn-sm btn-primary fw-semibold" href="{{ url_for('adjust_stock', sku=item.sku) }}">Adjust stock</a>
+      {% endif %}
+      {% if endpoint_exists('receive') %}
+        <a class="btn btn-sm btn-outline-success" href="{{ url_for('receive', sku=item.sku) }}">Receive</a>
+      {% endif %}
+      {% if endpoint_exists('issue') %}
+        <a class="btn btn-sm btn-outline-danger" href="{{ url_for('issue', sku=item.sku) }}">Issue</a>
+      {% endif %}
+      {% if endpoint_exists('ledger') %}
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('ledger', q=item.sku) }}">Ledger</a>
+      {% endif %}
+      {% if endpoint_exists('items') %}
+        <a class="btn btn-sm btn-light border" href="{{ url_for('items') }}">&larr; Items</a>
       {% endif %}
     </div>
   </div>
 
-  <div class="row g-3">
-    <div class="col-md-6">
-      <div class="card p-3">
-        <dl class="row mb-0">
-          <dt class="col-4 text-muted">SKU</dt><dd class="col-8">{{ sku }}</dd>
-          <dt class="col-4 text-muted">Name</dt><dd class="col-8">{{ item.name if item is defined else '-' }}</dd>
-          <dt class="col-4 text-muted">Unit</dt><dd class="col-8">{{ item.unit if item is defined else '-' }}</dd>
-          <dt class="col-4 text-muted">Category</dt><dd class="col-8">{{ item.category if item is defined else '-' }}</dd>
-          <dt class="col-4 text-muted">On hand</dt><dd class="col-8">{{ item.on_hand if item is defined else 0 }}</dd>
-          <dt class="col-4 text-muted">Reorder level</dt><dd class="col-8">{{ item.reorder_level if item is defined else '-' }}</dd>
-        </dl>
+  <!-- KPI Strip -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-md-3">
+      <div class="card detail-card kpi-bar {% if item.status == 'out' %}bar-out{% elif item.status == 'low' %}bar-low{% else %}bar-ok{% endif %} h-100 border-0 shadow-sm">
+        <div class="card-body py-3">
+          <div class="detail-kpi-label">On hand</div>
+          <div class="detail-kpi-value {% if item.status == 'out' %}text-danger{% elif item.status == 'low' %}text-warning-emphasis{% else %}text-dark{% endif %}">
+            {{ item.on_hand_display }} <span class="detail-unit">{{ item.unit }}</span>
+          </div>
+        </div>
       </div>
     </div>
 
-    <div class="col-md-6">
-      <div class="card p-3">
-        <h6 class="mb-2">Recent movements</h6>
-        <ul class="list-unstyled mb-0">
-          {% for m in movements %}
-            <li class="mb-2">
-              <div class="small text-muted">{{ m.when }}</div>
-              <div>{{ m.qty }} {{ item.unit if item is defined else '' }} — {{ m.txn_type }} ({{ m.location_id or '—' }})</div>
-            </li>
+    <div class="col-6 col-md-3">
+      <div class="card detail-card kpi-bar bar-indigo h-100 border-0 shadow-sm">
+        <div class="card-body py-3">
+          <div class="detail-kpi-label">Reorder level</div>
+          <div class="detail-kpi-value text-dark">
+            {{ item.reorder_display }} <span class="detail-unit">{{ item.unit }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-md-3">
+      <div class="card detail-card kpi-bar bar-ok h-100 border-0 shadow-sm">
+        <div class="card-body py-3">
+          <div class="detail-kpi-label">Total received</div>
+          <div class="detail-kpi-value text-success">
+            +{{ item_stats.total_in_display if item_stats else '0' }} <span class="detail-unit">{{ item.unit }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-md-3">
+      <div class="card detail-card kpi-bar bar-out h-100 border-0 shadow-sm">
+        <div class="card-body py-3">
+          <div class="detail-kpi-label">Total issued</div>
+          <div class="detail-kpi-value text-danger">
+            &minus;{{ item_stats.total_out_display if item_stats else '0' }} <span class="detail-unit">{{ item.unit }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Details + Location Breakdown + Movements -->
+  <div class="row g-3">
+    <!-- Left Column -->
+    <div class="col-12 col-lg-5 d-flex flex-column gap-3">
+      <div class="card detail-card border-0 shadow-sm">
+        <div class="card-header bg-transparent border-bottom py-3 px-3">
+          <h6 class="mb-0 fw-bold text-dark">Item Profile</h6>
+        </div>
+        <div class="card-body p-3">
+          <div class="mb-3">
+            <div class="d-flex justify-content-between small mb-1">
+              <span class="text-muted">Stock vs. reorder threshold</span>
+              <strong class="text-dark">{{ item.on_hand_display }} / {{ item.reorder_display }} {{ item.unit }}</strong>
+            </div>
+            <div class="progress detail-progress" role="progressbar" aria-valuenow="{{ item.pct }}" aria-valuemin="0" aria-valuemax="100">
+              <div class="progress-bar {% if item.status == 'out' %}bg-danger{% elif item.status == 'low' %}bg-warning{% else %}bg-success{% endif %}"
+                   style="width: {{ item.pct }}%;"></div>
+            </div>
+          </div>
+
+          <dl class="row small mb-0 gy-2">
+            <dt class="col-5 text-muted fw-medium">SKU</dt>
+            <dd class="col-7 mb-0"><span class="sku-chip">{{ item.sku }}</span></dd>
+
+            <dt class="col-5 text-muted fw-medium">Name</dt>
+            <dd class="col-7 mb-0 fw-medium text-dark">{{ item.name }}</dd>
+
+            <dt class="col-5 text-muted fw-medium">Category</dt>
+            <dd class="col-7 mb-0 text-dark">{{ item.category or 'Uncategorized' }}</dd>
+
+            <dt class="col-5 text-muted fw-medium">Unit</dt>
+            <dd class="col-7 mb-0 text-dark">{{ item.unit }}</dd>
+
+            <dt class="col-5 text-muted fw-medium">Total transactions</dt>
+            <dd class="col-7 mb-0 text-dark">{{ item_stats.txn_count if item_stats else 0 }}</dd>
+
+            <dt class="col-5 text-muted fw-medium">Last movement</dt>
+            <dd class="col-7 mb-0 text-dark">
+              {% if item_stats and item_stats.last_movement_ts %}
+                {{ item_stats.last_movement_ts }}
+                {% if item_stats.last_movement_type %}
+                  <span class="text-muted">({{ item_stats.last_movement_type }})</span>
+                {% endif %}
+              {% else %}
+                —
+              {% endif %}
+            </dd>
+
+            {% if item.updated_at %}
+              <dt class="col-5 text-muted fw-medium">Last updated</dt>
+              <dd class="col-7 mb-0 text-muted">{{ item.updated_at }}</dd>
+            {% endif %}
+          </dl>
+        </div>
+      </div>
+
+      <!-- Stock by Location -->
+      <div class="card detail-card border-0 shadow-sm">
+        <div class="card-header bg-transparent border-bottom py-3 px-3">
+          <h6 class="mb-0 fw-bold text-dark">Stock by Location</h6>
+          <small class="text-muted">Derived from recorded ledger movements</small>
+        </div>
+        <div class="card-body p-3">
+          {% if location_breakdown %}
+            <div class="d-flex flex-column gap-3">
+              {% for loc in location_breakdown %}
+                <div>
+                  <div class="d-flex justify-content-between align-items-baseline small mb-1">
+                    <span class="fw-medium text-dark">{{ loc.name }}</span>
+                    <span class="fw-semibold {% if loc.qty < 0 %}text-danger{% else %}text-dark{% endif %}">
+                      {{ loc.qty_display }} {{ item.unit }}
+                    </span>
+                  </div>
+                  <div class="loc-track">
+                    <div class="loc-fill {% if loc.qty < 0 %}bg-danger{% else %}bg-primary{% endif %}"
+                         style="width: {{ loc.pct }}%;"></div>
+                  </div>
+                </div>
+              {% endfor %}
+            </div>
           {% else %}
-            <li class="text-muted">No recent movements for this SKU.</li>
-          {% endfor %}
-        </ul>
+            <div class="text-muted small text-center py-3">
+              No location-specific stock balances recorded yet.
+            </div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Recent Movements -->
+    <div class="col-12 col-lg-7">
+      <div class="card detail-card border-0 shadow-sm h-100 overflow-hidden">
+        <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div>
+            <h6 class="mb-0 fw-bold text-dark">Recent Movements</h6>
+            <small class="text-muted">Latest {{ movements|length }} ledger entries for {{ item.sku }}</small>
+          </div>
+          {% if endpoint_exists('ledger') %}
+            <a href="{{ url_for('ledger', q=item.sku) }}" class="btn btn-sm btn-outline-secondary">Open in ledger &rarr;</a>
+          {% endif %}
+        </div>
+
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+              <tr class="small text-muted text-uppercase">
+                <th class="ps-3">Date (UTC)</th>
+                <th>Type</th>
+                <th>Location</th>
+                <th class="text-end">Qty</th>
+                <th>Ref</th>
+                <th class="pe-3">User</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for m in movements or [] %}
+                <tr>
+                  <td class="ps-3 small text-nowrap text-muted">{{ m.ts or '—' }}</td>
+                  <td>
+                    {% if m.txn_type == 'RECEIVE' %}
+                      <span class="badge bg-success-subtle text-success border border-success-subtle">RECEIVE</span>
+                    {% elif m.txn_type == 'ISSUE' %}
+                      <span class="badge bg-danger-subtle text-danger border border-danger-subtle">ISSUE</span>
+                    {% elif m.txn_type == 'TRANSFER' %}
+                      <span class="badge bg-primary-subtle text-primary border border-primary-subtle">TRANSFER</span>
+                    {% elif 'ADJUST' in m.txn_type %}
+                      <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">{{ m.txn_type }}</span>
+                    {% else %}
+                      <span class="badge bg-secondary-subtle text-secondary border">{{ m.txn_type or '—' }}</span>
+                    {% endif %}
+                  </td>
+                  <td class="small">
+                    {{ m.location or '—' }}
+                    {% if m.batch_no %}
+                      <div class="text-muted tiny-text">Batch: {{ m.batch_no }}</div>
+                    {% endif %}
+                  </td>
+                  <td class="text-end text-nowrap fw-semibold {% if m.qty > 0 %}text-success{% elif m.qty < 0 %}text-danger{% endif %}">
+                    {{ m.qty_display }} <span class="small fw-normal text-muted">{{ item.unit }}</span>
+                  </td>
+                  <td class="small">
+                    {% if m.txn_type == 'RECEIVE' and m.reference.startswith('GRN-') and endpoint_exists('print_receipt') %}
+                      <a href="{{ url_for('print_receipt', grn_no=m.reference) }}" target="_blank" rel="noopener">{{ m.reference }}</a>
+                    {% elif m.txn_type == 'ISSUE' and m.reference.startswith('DN-') and endpoint_exists('print_delivery_note') %}
+                      <a href="{{ url_for('print_delivery_note', delivery_no=m.reference) }}" target="_blank" rel="noopener">{{ m.reference }}</a>
+                    {% else %}
+                      {{ m.reference or '—' }}
+                    {% endif %}
+                    {% if m.notes and m.notes != ('GRN ' ~ m.reference) and m.notes != ('Delivery ' ~ m.reference) %}
+                      <div class="text-muted tiny-text">{{ m.notes }}</div>
+                    {% endif %}
+                  </td>
+                  <td class="pe-3 small text-muted">{{ m.username or '—' }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="6" class="text-center text-muted py-5">
+                    No movements recorded for this SKU yet.
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
 </div>
+
+<style>
+.item-detail-page .detail-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.item-detail-page .detail-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+  overflow: hidden;
+}
+.item-detail-page .kpi-bar {
+  position: relative;
+}
+.item-detail-page .kpi-bar::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.item-detail-page .bar-ok::before { background: #10b981; }
+.item-detail-page .bar-low::before { background: #f59e0b; }
+.item-detail-page .bar-out::before { background: #ef4444; }
+.item-detail-page .bar-indigo::before { background: #4f46e5; }
+.item-detail-page .detail-kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.item-detail-page .detail-kpi-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  margin-top: 0.2rem;
+}
+.item-detail-page .detail-unit {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #64748b;
+}
+.item-detail-page .sku-chip {
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2em 0.55em;
+}
+.item-detail-page .detail-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+.item-detail-page .loc-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  overflow: hidden;
+}
+.item-detail-page .loc-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.item-detail-page .tiny-text {
+  font-size: 0.72rem;
+}
+</style>
 {% endblock %}
