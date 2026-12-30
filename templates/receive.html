@@ -1,123 +1,288 @@
 {% extends "layout.html" %}
+{% block title %}Receive Stock — Goods Receipt Note{% endblock %}
+
 {% block content %}
-<div class="container-fluid">
+<div class="container-fluid py-2 receive-page">
+
+  <!-- Page Header -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <div class="small text-muted mb-1">
+        {% if endpoint_exists('items') %}
+          <a href="{{ url_for('items') }}" class="text-decoration-none text-muted">Items</a>
+          <span class="mx-1">/</span>
+        {% endif %}
+        <span class="text-dark fw-medium">Goods Receipt</span>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold rcv-title">Receive Stock (GRN)</h4>
+        <span id="grnStatusBadge" class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">Draft</span>
+      </div>
+      <small class="text-muted">Record incoming supplier deliveries, batch/expiry details, and bin placement</small>
+    </div>
+
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      {% if endpoint_exists('locations') %}
+        <a href="{{ url_for('locations') }}" class="btn btn-sm btn-outline-secondary">Locations</a>
+      {% endif %}
+      {% if endpoint_exists('ledger') %}
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">Ledger</a>
+      {% endif %}
+      {% if endpoint_exists('items') %}
+        <a href="{{ url_for('items') }}" class="btn btn-sm btn-light border">&larr; Items</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Live Summary KPI Strip -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card rcv-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active lines</div>
+            <div class="kpi-value" id="statActiveLines">0</div>
+            <div class="kpi-sub" id="statLinesSub">Add items below</div>
+          </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card rcv-card kpi-card kpi-emerald h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Total units</div>
+            <div class="kpi-value text-success" id="statTotalUnits">0</div>
+            <div class="kpi-sub">Inbound quantity</div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14"></path>
+              <polyline points="19 12 12 19 5 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card rcv-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Unique SKUs</div>
+            <div class="kpi-value" id="statUniqueSkus">0</div>
+            <div class="kpi-sub" id="statLocSub">0 with bin set</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card rcv-card kpi-card kpi-emerald h-100 border-0 shadow-sm" id="statConditionCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Condition</div>
+            <div class="kpi-value kpi-value-sm text-success" id="statConditionText">Good</div>
+            <div class="kpi-sub" id="statConditionSub">Email PDF enabled</div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" id="statConditionIcon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <form id="receiveForm" novalidate>
-    <div class="row g-3">
-      <!-- GRN header -->
-      <div class="col-lg-5">
-        <div class="card p-3">
-          <h6 class="mb-3">Goods Receipt Note</h6>
+    <div class="row g-3 align-items-start">
 
-          <div class="mb-2">
-            <label for="grn_no" class="form-label small">GRN No</label>
-            <input id="grn_no" class="form-control" placeholder="Assigned on confirm" readonly>
+      <!-- Left: GRN Header Details -->
+      <div class="col-12 col-lg-4">
+        <div class="card rcv-card border-0 shadow-sm overflow-hidden rcv-sticky">
+          <div class="rcv-accent-emerald"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3">
+            <h6 class="mb-0 fw-bold text-dark">Goods Receipt Note</h6>
+            <small class="text-muted">Supplier &amp; delivery inspection details</small>
           </div>
 
-          <div class="mb-2">
-            <label for="po_ref" class="form-label small">Order / PO Ref</label>
-            <input id="po_ref" class="form-control" placeholder="Auto-generated if left blank">
-          </div>
+          <div class="card-body p-3">
+            <div class="row g-2 mb-3">
+              <div class="col-6">
+                <label for="grn_no" class="form-label small fw-medium mb-1">GRN No</label>
+                <input id="grn_no" class="form-control form-control-sm font-monospace bg-light" placeholder="Auto on confirm" readonly>
+              </div>
+              <div class="col-6">
+                <label for="po_ref" class="form-label small fw-medium mb-1">Order / PO Ref</label>
+                <input id="po_ref" class="form-control form-control-sm" placeholder="Auto if blank">
+              </div>
+            </div>
 
-          <div class="mb-2">
-            <label for="supplier" class="form-label small">Supplier *</label>
-            <input id="supplier" class="form-control" placeholder="Supplier name" required>
-          </div>
+            <div class="mb-3">
+              <label for="supplier" class="form-label small fw-medium mb-1">Supplier *</label>
+              <input id="supplier" class="form-control form-control-sm" placeholder="e.g. Coastal Foods Ltd" required autocomplete="organization">
+            </div>
 
-          <div class="mb-2">
-            <label for="supplier_email" class="form-label small">Supplier Email *</label>
-            <input id="supplier_email" type="email" class="form-control" placeholder="e.g. orders@supplier.com" required>
-            <small class="text-muted">The confirmed GRN PDF is emailed here when goods are in good condition.</small>
-          </div>
+            <div class="mb-3">
+              <label for="supplier_email" class="form-label small fw-medium mb-1">Supplier Email *</label>
+              <input id="supplier_email" type="email" class="form-control form-control-sm" placeholder="e.g. orders@supplier.com" required autocomplete="email">
+              <div class="form-text small">The confirmed GRN PDF is emailed here when goods arrive in good condition.</div>
+            </div>
 
-          <div class="mb-2">
-            <label for="condition_check" class="form-label small">Condition on receipt</label>
-            <select id="condition_check" class="form-select">
-              <option value="good">Good condition</option>
-              <option value="damaged">Damaged / discrepancy noted</option>
-            </select>
-          </div>
+            <div class="mb-2">
+              <label for="condition_check" class="form-label small fw-medium mb-1">Condition on receipt</label>
+              <select id="condition_check" class="form-select form-select-sm">
+                <option value="good">Good condition</option>
+                <option value="damaged">Damaged / discrepancy noted</option>
+              </select>
+            </div>
 
-          <div class="mb-2">
-            <label for="condition_notes" class="form-label small">Condition notes (optional)</label>
-            <textarea id="condition_notes" class="form-control" rows="2" placeholder="Note any damage, shortages, or discrepancies"></textarea>
+            <div id="conditionWarningBanner" class="alert alert-warning py-2 px-3 small d-none mb-2" role="status">
+              <strong>Email paused:</strong> No PDF will be emailed to the supplier while condition is flagged as damaged or discrepancy. Describe the issue below.
+            </div>
+
+            <div class="mb-0">
+              <label for="condition_notes" class="form-label small fw-medium mb-1">Condition notes <span class="text-muted fw-normal" id="notesLabelHint">(optional)</span></label>
+              <textarea id="condition_notes" class="form-control form-control-sm" rows="3" placeholder="Note any damage, shortages, broken seals, or discrepancies..."></textarea>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Items received -->
-      <div class="col-lg-7">
-        <div class="card p-3">
-          <div class="d-flex justify-content-between align-items-center mb-2">
-            <h6 class="mb-0">Items received</h6>
+      <!-- Right: Received Line Items -->
+      <div class="col-12 col-lg-8">
+        <div class="card rcv-card border-0 shadow-sm overflow-hidden">
+          <div class="rcv-accent-sky"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
             <div>
-              <button type="button" class="btn btn-sm btn-secondary" id="addReceiveLine">+ Add line</button>
+              <h6 class="mb-0 fw-bold text-dark">Items Received</h6>
+              <small class="text-muted">Select SKUs, quantities, storage bins, and optional batch/expiry info</small>
+            </div>
+            <div class="d-flex align-items-center flex-wrap gap-2">
+              <button type="button" class="btn btn-sm btn-outline-secondary d-none" id="fillLocationsBtn" title="Copy the first selected bin into blank location rows">
+                Fill empty locations
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 fw-semibold" id="addReceiveLine">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>Add line</span>
+              </button>
             </div>
           </div>
 
-          <div id="receiveLines" class="mb-3"></div>
+          <div class="card-body p-3">
+            <!-- Prefill chip when opened via /receive?sku=... -->
+            <div id="prefillNotice" class="alert alert-info py-2 px-3 small d-none mb-3 d-flex justify-content-between align-items-center">
+              <span id="prefillNoticeText"></span>
+              <button type="button" class="btn-close py-2" aria-label="Dismiss" id="prefillNoticeClose"></button>
+            </div>
 
-          <div id="receiveAlert" class="alert alert-danger d-none" role="alert"></div>
-          <div id="receiveSuccess" class="alert alert-success d-none" role="alert"></div>
+            <div id="receiveLines" class="d-flex flex-column gap-3 mb-3"></div>
 
-          <input type="hidden" id="receipt-id" value="">
+            <div id="receiveAlert" class="alert alert-danger py-2 px-3 small d-none mb-3" role="alert" aria-live="polite"></div>
+            <div id="receiveSuccess" class="alert alert-success py-3 px-3 small d-none mb-3" role="status" aria-live="polite"></div>
 
-          <div class="d-flex justify-content-between flex-wrap gap-2">
-            <button type="button" class="btn btn-outline-secondary" id="clearReceiveLines">Clear lines</button>
-            <button type="submit" class="btn btn-primary" id="confirm-receipt">
-              Confirm receipt &amp; update stock
-            </button>
+            <input type="hidden" id="receipt-id" value="">
+
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="clearReceiveLines">Clear lines</button>
+              <div class="d-flex align-items-center gap-2">
+                <span class="small text-muted d-none d-sm-inline" id="footerSummaryText">0 lines &middot; 0 units</span>
+                <button type="submit" class="btn btn-primary px-4 fw-semibold" id="confirm-receipt">
+                  Confirm receipt &amp; update stock
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
+
     </div>
   </form>
 </div>
 
 <!-- Template for one received line -->
 <template id="receive-line-template">
-  <div class="row g-2 mb-3 pb-2 border-bottom receive-line align-items-end">
-    <div class="col-12 col-md-4">
-      <label class="form-label small mb-1">Item SKU</label>
-      <select class="form-select form-select-sm r_sku" name="r_sku">
-        <option value="" data-unit="pcs">Select SKU</option>
-        {% for it in items or [] %}
-          <option value="{{ it.sku }}" data-unit="{{ it.unit or 'pcs' }}">{{ it.sku }} — {{ it.name }}</option>
-        {% endfor %}
-      </select>
+  <div class="receive-line p-3 rounded-3 border bg-white">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="badge bg-light text-dark border line-num">Line #1</span>
+        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-none dup-sku-badge">Duplicate SKU</span>
+        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-none expiry-warn-badge"></span>
+      </div>
+      <div class="d-flex align-items-center gap-1">
+        <button type="button" class="btn btn-sm btn-light border py-0 px-2 duplicate-line" title="Duplicate SKU &amp; location into a new row" aria-label="Duplicate line">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-line" title="Remove line" aria-label="Remove line">&times;</button>
+      </div>
     </div>
 
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1">Qty</label>
-      <input type="number" class="form-control form-control-sm r_qty" name="r_qty" value="1" min="0.01" step="any">
-    </div>
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-md-5">
+        <label class="form-label small text-muted mb-1">Item SKU *</label>
+        <select class="form-select form-select-sm r_sku" name="r_sku">
+          <option value="" data-unit="pcs">Select SKU...</option>
+          {% for it in items or [] %}
+            <option value="{{ it.sku }}" data-unit="{{ it.unit or 'pcs' }}">{{ it.sku }} — {{ it.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
 
-    <div class="col-6 col-md-2">
-      <label class="form-label small mb-1">Unit</label>
-      <input type="text" class="form-control form-control-sm r_unit" name="r_unit" value="pcs">
-    </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small text-muted mb-1">Qty *</label>
+        <input type="number" class="form-control form-control-sm r_qty" name="r_qty" value="1" min="0.01" step="any">
+      </div>
 
-    <div class="col-12 col-md-4">
-      <label class="form-label small mb-1">Location</label>
-      <select class="form-select form-select-sm r_location" name="r_location">
-        <option value="">Select location</option>
-        {% for loc in locations or [] %}
-          <option value="{{ loc.id }}">{{ loc.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small text-muted mb-1">Unit</label>
+        <input type="text" class="form-control form-control-sm r_unit" name="r_unit" value="pcs" placeholder="pcs">
+      </div>
 
-    <div class="col-5 col-md-5">
-      <label class="form-label small mb-1">Batch ID</label>
-      <input type="text" class="form-control form-control-sm r_batch" name="r_batch" placeholder="Batch ID (optional)">
-    </div>
+      <div class="col-12 col-md-3">
+        <label class="form-label small text-muted mb-1">Location</label>
+        <select class="form-select form-select-sm r_location" name="r_location">
+          <option value="">Select location...</option>
+          {% for loc in locations or [] %}
+            <option value="{{ loc.id }}">{{ loc.name }}{% if loc.code is defined and loc.code %} ({{ loc.code }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
 
-    <div class="col-5 col-md-5">
-      <label class="form-label small mb-1">Expiry</label>
-      <input type="date" class="form-control form-control-sm r_expiry">
-    </div>
+      <div class="col-12 col-sm-6">
+        <label class="form-label small text-muted mb-1">Batch ID <span class="fw-normal">(optional)</span></label>
+        <input type="text" class="form-control form-control-sm font-monospace r_batch" name="r_batch" placeholder="e.g. LOT-2026-01">
+      </div>
 
-    <div class="col-2 col-md-2 text-end">
-      <button type="button" class="btn btn-danger btn-sm remove-line" title="Remove line" aria-label="Remove line">×</button>
+      <div class="col-12 col-sm-6">
+        <label class="form-label small text-muted mb-1">Expiry date <span class="fw-normal">(optional)</span></label>
+        <input type="date" class="form-control form-control-sm r_expiry">
+      </div>
     </div>
   </div>
 </template>
@@ -144,24 +309,191 @@ document.addEventListener('DOMContentLoaded', function () {
   const confirmBtn = document.getElementById('confirm-receipt');
   const addBtn = document.getElementById('addReceiveLine');
   const clearBtn = document.getElementById('clearReceiveLines');
+  const fillLocsBtn = document.getElementById('fillLocationsBtn');
 
   const grnNoInput = document.getElementById('grn_no');
+  const grnStatusBadge = document.getElementById('grnStatusBadge');
   const poRefInput = document.getElementById('po_ref');
   const receiptIdInput = document.getElementById('receipt-id');
   const supplierInput = document.getElementById('supplier');
   const supplierEmailInput = document.getElementById('supplier_email');
   const conditionSelect = document.getElementById('condition_check');
   const conditionNotesInput = document.getElementById('condition_notes');
+  const conditionWarnBanner = document.getElementById('conditionWarningBanner');
+  const notesLabelHint = document.getElementById('notesLabelHint');
+
+  const prefillNotice = document.getElementById('prefillNotice');
+  const prefillNoticeText = document.getElementById('prefillNoticeText');
+  const prefillNoticeClose = document.getElementById('prefillNoticeClose');
 
   let isSubmitting = false;
   let isConfirmed = false;
 
-  function addLine(shouldFocus = false) {
-    linesContainer.insertAdjacentHTML('beforeend', templateEl.innerHTML);
-    if (shouldFocus) {
-      const lastSku = linesContainer.querySelector('.receive-line:last-child .r_sku');
-      if (lastSku) lastSku.focus();
+  function todayIsoLocal() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function formatQty(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return '0';
+    return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function isRowUntouched(row) {
+    const sku = row.querySelector('.r_sku').value.trim();
+    const rawQty = row.querySelector('.r_qty').value.trim();
+    const locVal = row.querySelector('.r_location').value.trim();
+    const batch = row.querySelector('.r_batch').value.trim();
+    const expiry = row.querySelector('.r_expiry').value.trim();
+    return (!sku && !locVal && !batch && !expiry && (rawQty === '' || rawQty === '1'));
+  }
+
+  function setFormLocked(locked) {
+    form.querySelectorAll('input, select, textarea').forEach(el => {
+      if (el.id === 'receipt-id' || el.id === 'grn_no') return;
+      el.disabled = locked;
+    });
+    addBtn.disabled = locked;
+    fillLocsBtn.disabled = locked;
+    linesContainer.querySelectorAll('.duplicate-line, .remove-line').forEach(btn => {
+      btn.disabled = locked;
+    });
+    clearBtn.textContent = locked ? 'New receipt' : 'Clear lines';
+    clearBtn.className = locked ? 'btn btn-sm btn-outline-success fw-semibold' : 'btn btn-sm btn-outline-secondary';
+  }
+
+  function updateConditionUI() {
+    const isGood = conditionSelect.value === 'good';
+    const card = document.getElementById('statConditionCard');
+    const text = document.getElementById('statConditionText');
+    const sub = document.getElementById('statConditionSub');
+    const icon = document.getElementById('statConditionIcon');
+
+    conditionWarnBanner.classList.toggle('d-none', isGood);
+    notesLabelHint.textContent = isGood ? '(optional)' : '(recommended)';
+
+    if (isGood) {
+      card.classList.remove('kpi-amber');
+      card.classList.add('kpi-emerald');
+      text.textContent = 'Good';
+      text.className = 'kpi-value kpi-value-sm text-success';
+      sub.textContent = 'Email PDF enabled';
+      icon.className = 'kpi-icon kpi-icon-emerald';
+    } else {
+      card.classList.remove('kpi-emerald');
+      card.classList.add('kpi-amber');
+      text.textContent = 'Flagged';
+      text.className = 'kpi-value kpi-value-sm text-warning-emphasis';
+      sub.textContent = 'Supplier email paused';
+      icon.className = 'kpi-icon kpi-icon-amber';
     }
+  }
+
+  function updateExpiryBadges() {
+    const today = todayIsoLocal();
+    const soonDate = new Date();
+    soonDate.setDate(soonDate.getDate() + 30);
+    const soonIso = `${soonDate.getFullYear()}-${String(soonDate.getMonth() + 1).padStart(2, '0')}-${String(soonDate.getDate()).padStart(2, '0')}`;
+
+    linesContainer.querySelectorAll('.receive-line').forEach(row => {
+      const badge = row.querySelector('.expiry-warn-badge');
+      const exp = row.querySelector('.r_expiry').value.trim();
+      if (!badge) return;
+      if (!exp) {
+        badge.classList.add('d-none');
+        return;
+      }
+      if (exp < today) {
+        badge.textContent = 'Expired date';
+        badge.className = 'badge bg-danger-subtle text-danger border border-danger-subtle expiry-warn-badge';
+      } else if (exp <= soonIso) {
+        badge.textContent = 'Expires ≤ 30d';
+        badge.className = 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle expiry-warn-badge';
+      } else {
+        badge.classList.add('d-none');
+      }
+    });
+  }
+
+  function refreshLineMetrics() {
+    const rows = Array.from(linesContainer.querySelectorAll('.receive-line'));
+    const skuCounts = new Map();
+    let activeCount = 0;
+    let totalUnits = 0;
+    let withLoc = 0;
+    let firstSelectedLoc = '';
+    let hasBlankLoc = false;
+
+    rows.forEach((row, i) => {
+      const numEl = row.querySelector('.line-num');
+      if (numEl) numEl.textContent = `Line #${i + 1}`;
+
+      const sku = row.querySelector('.r_sku').value.trim();
+      const loc = row.querySelector('.r_location').value.trim();
+      if (loc && !firstSelectedLoc) firstSelectedLoc = loc;
+      if (!loc) hasBlankLoc = true;
+
+      if (sku) {
+        skuCounts.set(sku, (skuCounts.get(sku) || 0) + 1);
+      }
+
+      if (!isRowUntouched(row)) {
+        activeCount++;
+        const q = Number(row.querySelector('.r_qty').value);
+        if (Number.isFinite(q) && q > 0) totalUnits += q;
+        if (loc) withLoc++;
+      }
+    });
+
+    rows.forEach(row => {
+      const sku = row.querySelector('.r_sku').value.trim();
+      const dupBadge = row.querySelector('.dup-sku-badge');
+      if (dupBadge) {
+        dupBadge.classList.toggle('d-none', !(sku && (skuCounts.get(sku) || 0) > 1));
+      }
+    });
+
+    document.getElementById('statActiveLines').textContent = String(activeCount);
+    document.getElementById('statLinesSub').textContent = activeCount > 0
+      ? `${rows.length} row${rows.length === 1 ? '' : 's'} shown`
+      : 'Add items below';
+    document.getElementById('statTotalUnits').textContent = formatQty(totalUnits);
+    document.getElementById('statUniqueSkus').textContent = String(skuCounts.size);
+    document.getElementById('statLocSub').textContent = `${withLoc} with bin set`;
+    document.getElementById('footerSummaryText').textContent =
+      `${activeCount} ${activeCount === 1 ? 'line' : 'lines'} · ${formatQty(totalUnits)} units`;
+
+    fillLocsBtn.classList.toggle('d-none', !(rows.length >= 2 && firstSelectedLoc && hasBlankLoc));
+    updateExpiryBadges();
+  }
+
+  function addLine(opts = {}) {
+    linesContainer.insertAdjacentHTML('beforeend', templateEl.innerHTML);
+    const row = linesContainer.querySelector('.receive-line:last-child');
+    if (row && opts.sku) {
+      const skuSelect = row.querySelector('.r_sku');
+      const match = Array.from(skuSelect.options).find(
+        o => o.value && o.value.toLowerCase() === opts.sku.toLowerCase()
+      );
+      if (match) {
+        skuSelect.value = match.value;
+        const unitInput = row.querySelector('.r_unit');
+        if (unitInput) unitInput.value = opts.unit || match.getAttribute('data-unit') || 'pcs';
+      }
+    }
+    if (row && opts.location) {
+      row.querySelector('.r_location').value = opts.location;
+    }
+    refreshLineMetrics();
+    if (opts.focus && row) {
+      const target = row.querySelector(opts.sku ? '.r_qty' : '.r_sku');
+      if (target) target.focus();
+    }
+    return row;
   }
 
   function clearLineErrors() {
@@ -187,7 +519,7 @@ document.addEventListener('DOMContentLoaded', function () {
       const messages = Array.isArray(rawErr) ? rawErr : [String(rawErr)];
 
       const el = document.createElement('div');
-      el.className = 'col-12 line-error-text small text-danger mt-1';
+      el.className = 'line-error-text small text-danger mt-2 fw-medium';
       el.textContent = messages.join('; ');
       row.appendChild(el);
     });
@@ -204,6 +536,7 @@ document.addEventListener('DOMContentLoaded', function () {
     alertBox.textContent = msg;
     alertBox.classList.remove('d-none');
     successBox.classList.add('d-none');
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   function setSubmitting(submitting) {
@@ -219,56 +552,122 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function resetLines() {
     linesContainer.innerHTML = '';
-    addLine(false);
+    addLine({ focus: false });
     clearLineErrors();
+    refreshLineMetrics();
   }
 
   function resetEntireForm() {
     isConfirmed = false;
     form.reset();
+    setFormLocked(false);
     grnNoInput.value = '';
     poRefInput.value = '';
     receiptIdInput.value = '';
+    grnStatusBadge.textContent = 'Draft';
+    grnStatusBadge.className = 'badge bg-secondary-subtle text-secondary border border-secondary-subtle';
+    prefillNotice.classList.add('d-none');
     hideMessages();
+    updateConditionUI();
     resetLines();
     setSubmitting(false);
     supplierInput.focus();
   }
 
-  addBtn.addEventListener('click', () => addLine(true));
+  // Controls
+  addBtn.addEventListener('click', () => addLine({ focus: true }));
+
+  fillLocsBtn.addEventListener('click', () => {
+    const rows = Array.from(linesContainer.querySelectorAll('.receive-line'));
+    let sourceLoc = '';
+    for (const r of rows) {
+      const v = r.querySelector('.r_location').value.trim();
+      if (v) { sourceLoc = v; break; }
+    }
+    if (!sourceLoc) return;
+    rows.forEach(r => {
+      const sel = r.querySelector('.r_location');
+      if (!sel.value.trim()) sel.value = sourceLoc;
+    });
+    refreshLineMetrics();
+  });
 
   clearBtn.addEventListener('click', () => {
     if (isConfirmed) {
       resetEntireForm();
     } else {
       alertBox.classList.add('d-none');
+      prefillNotice.classList.add('d-none');
       resetLines();
     }
   });
 
+  conditionSelect.addEventListener('change', updateConditionUI);
+
+  if (prefillNoticeClose) {
+    prefillNoticeClose.addEventListener('click', () => prefillNotice.classList.add('d-none'));
+  }
+
+  // Line row delegation
   linesContainer.addEventListener('click', function (e) {
+    if (isConfirmed) return;
     const removeBtn = e.target.closest('.remove-line');
-    if (!removeBtn) return;
-    const row = removeBtn.closest('.receive-line');
-    if (!row) return;
-    row.remove();
-    if (!linesContainer.querySelector('.receive-line')) {
-      addLine(false);
+    const dupBtn = e.target.closest('.duplicate-line');
+
+    if (dupBtn) {
+      const src = dupBtn.closest('.receive-line');
+      if (!src) return;
+      const cloned = addLine({
+        sku: src.querySelector('.r_sku').value,
+        unit: src.querySelector('.r_unit').value,
+        location: src.querySelector('.r_location').value,
+        focus: false
+      });
+      if (cloned) cloned.querySelector('.r_batch').focus();
+      return;
+    }
+
+    if (removeBtn) {
+      const row = removeBtn.closest('.receive-line');
+      if (!row) return;
+      row.remove();
+      if (!linesContainer.querySelector('.receive-line')) {
+        addLine({ focus: false });
+      }
+      refreshLineMetrics();
     }
   });
 
-  // Auto-fill unit when SKU is selected
   linesContainer.addEventListener('change', function (e) {
-    if (!e.target.classList.contains('r_sku')) return;
-    const row = e.target.closest('.receive-line');
-    const opt = e.target.options[e.target.selectedIndex];
-    const unitInput = row ? row.querySelector('.r_unit') : null;
-    if (opt && unitInput) {
-      unitInput.value = opt.getAttribute('data-unit') || 'pcs';
+    const target = e.target;
+    if (target.classList.contains('r_sku')) {
+      const row = target.closest('.receive-line');
+      const opt = target.options[target.selectedIndex];
+      const unitInput = row ? row.querySelector('.r_unit') : null;
+      if (opt && unitInput) {
+        unitInput.value = opt.getAttribute('data-unit') || 'pcs';
+      }
     }
+    refreshLineMetrics();
   });
 
-  addLine(false);
+  linesContainer.addEventListener('input', refreshLineMetrics);
+
+  // Initial row with optional ?sku=... prefill from Items / Item Detail
+  const urlParams = new URLSearchParams(window.location.search);
+  const prefillSku = (urlParams.get('sku') || '').trim();
+  if (prefillSku) {
+    const firstRow = addLine({ sku: prefillSku, focus: false });
+    const selectedVal = firstRow ? firstRow.querySelector('.r_sku').value : '';
+    if (selectedVal) {
+      prefillNoticeText.textContent = `Preselected ${selectedVal} from the catalog. Enter supplier details and quantity to receive.`;
+      prefillNotice.classList.remove('d-none');
+    }
+  } else {
+    addLine({ focus: false });
+  }
+  updateConditionUI();
+  refreshLineMetrics();
 
   function getCsrfToken() {
     const m = document.querySelector('meta[name="csrf-token"]');
@@ -285,27 +684,35 @@ document.addEventListener('DOMContentLoaded', function () {
     receiptIdInput.value = receiptId || '';
 
     isConfirmed = true;
+    setFormLocked(true);
     setSubmitting(false);
+
+    grnStatusBadge.textContent = grnNo ? `Confirmed: ${grnNo}` : 'Confirmed';
+    grnStatusBadge.className = 'badge bg-success-subtle text-success border border-success-subtle';
 
     alertBox.classList.add('d-none');
     successBox.innerHTML = '';
     successBox.classList.remove('d-none');
 
-    let summary = 'Confirmed. GRN ' + (grnNo || '') + ' — stock updated.';
-    if (emailed && supplierEmail) {
-      summary += ' A PDF copy is being emailed to ' + supplierEmail + '.';
-    } else if (condition !== 'good') {
-      summary += ' No email was sent (condition marked as damaged/discrepancy).';
-    } else {
-      summary += ' No email was sent (check SMTP settings or PDF generation logs).';
-    }
+    const title = document.createElement('div');
+    title.className = 'fw-bold mb-1';
+    title.textContent = `Stock updated — GRN ${grnNo || ''} confirmed.`;
+    successBox.appendChild(title);
 
+    let detailText = '';
+    if (emailed && supplierEmail) {
+      detailText = `A PDF copy is being emailed to ${supplierEmail}.`;
+    } else if (condition !== 'good') {
+      detailText = 'No email was sent because condition was marked as damaged / discrepancy.';
+    } else {
+      detailText = 'No email was sent (check SMTP settings or PDF generation logs).';
+    }
     const msg = document.createElement('div');
-    msg.textContent = summary;
+    msg.textContent = detailText;
     successBox.appendChild(msg);
 
     const btnRow = document.createElement('div');
-    btnRow.className = 'mt-2 d-flex flex-wrap gap-2';
+    btnRow.className = 'mt-3 d-flex flex-wrap gap-2';
 
     if (grnNo) {
       const printBtn = document.createElement('a');
@@ -329,12 +736,13 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const newBtn = document.createElement('button');
     newBtn.type = 'button';
-    newBtn.className = 'btn btn-sm btn-outline-success';
-    newBtn.textContent = 'New receipt';
+    newBtn.className = 'btn btn-sm btn-success fw-semibold';
+    newBtn.textContent = 'Receive another GRN';
     newBtn.addEventListener('click', resetEntireForm);
     btnRow.appendChild(newBtn);
 
     successBox.appendChild(btnRow);
+    successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   form.addEventListener('submit', async function (e) {
@@ -367,17 +775,14 @@ document.addEventListener('DOMContentLoaded', function () {
     const clientLineErrors = {};
 
     allRows.forEach(row => {
+      if (isRowUntouched(row)) return;
+
       const sku = row.querySelector('.r_sku').value.trim();
       const rawQty = row.querySelector('.r_qty').value.trim();
       const unit = row.querySelector('.r_unit').value.trim() || 'pcs';
       const locVal = row.querySelector('.r_location').value.trim();
       const batch = row.querySelector('.r_batch').value.trim();
       const expiry = row.querySelector('.r_expiry').value.trim();
-
-      // Skip completely untouched blank rows
-      if (!sku && !locVal && !batch && !expiry && (rawQty === '' || rawQty === '1')) {
-        return;
-      }
 
       const idx = activeEntries.length;
       const qtyNum = Number(rawQty);
@@ -405,6 +810,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (activeEntries.length === 0) {
       showAlert('Add at least one received line before confirming.');
+      const firstSku = linesContainer.querySelector('.r_sku');
+      if (firstSku) firstSku.focus();
       return;
     }
 
@@ -473,14 +880,108 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 <style>
-.receive-line.line-error {
-  background: #fff6f6;
-  border-left: 4px solid #e55353;
-  padding-left: 0.5rem;
-  border-radius: 0.25rem;
+.receive-page .rcv-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
 }
-.line-error-text {
-  display: block;
+.receive-page .rcv-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+.receive-page .rcv-accent-emerald {
+  height: 4px;
+  background: linear-gradient(90deg, #10b981, #059669);
+}
+.receive-page .rcv-accent-sky {
+  height: 4px;
+  background: linear-gradient(90deg, #0ea5e9, #4f46e5);
+}
+
+/* KPI strip */
+.receive-page .kpi-card {
+  position: relative;
+  overflow: hidden;
+}
+.receive-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.receive-page .kpi-indigo::before { background: #4f46e5; }
+.receive-page .kpi-emerald::before { background: #10b981; }
+.receive-page .kpi-sky::before { background: #0ea5e9; }
+.receive-page .kpi-amber::before { background: #f59e0b; }
+.receive-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.receive-page .kpi-value {
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.receive-page .kpi-value-sm {
+  font-size: 1.35rem;
+  margin-top: 0.3rem;
+}
+.receive-page .kpi-sub {
+  font-size: 0.75rem;
+  color: #64748b;
+  margin-top: 0.2rem;
+}
+.receive-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.receive-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+.receive-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+.receive-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.receive-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+
+/* Line item cards */
+.receive-page .receive-line {
+  border-color: #e2e8f0 !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.receive-page .receive-line:hover {
+  border-color: #cbd5e1 !important;
+}
+.receive-page .receive-line:focus-within {
+  border-color: #93c5fd !important;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.08);
+}
+.receive-page .receive-line.line-error {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  border-left: 4px solid #ef4444 !important;
+}
+.receive-page .line-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+}
+
+@media (min-width: 992px) {
+  .receive-page .rcv-sticky {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .receive-page .kpi-value {
+    font-size: 1.4rem;
+  }
 }
 </style>
 {% endblock %}

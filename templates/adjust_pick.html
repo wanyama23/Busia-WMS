@@ -1,65 +1,143 @@
 {% extends "layout.html" %}
+{% block title %}Adjust Stock — Choose Item{% endblock %}
+
 {% block content %}
 <div class="container-fluid py-2 adjust-pick-page">
   <div class="pick-shell mx-auto">
+
+    <!-- Header -->
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
       <div>
-        <h4 class="mb-0 fw-bold text-dark">Adjust Stock</h4>
-        <small class="text-muted">Choose an item below to record a count correction, receipt, or write-off.</small>
+        <div class="small text-muted mb-1">
+          {% if endpoint_exists('ledger') %}
+            <a href="{{ url_for('ledger') }}" class="text-decoration-none text-muted">Stock Ledger</a>
+            <span class="mx-1">/</span>
+          {% endif %}
+          <span class="text-dark fw-medium">Adjust Stock</span>
+        </div>
+        <h4 class="mb-0 fw-bold pick-title">Adjust Stock</h4>
+        <small class="text-muted">Pick an item to record a count correction, receipt, or write-off</small>
       </div>
-      {% if endpoint_exists('ledger') %}
-        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-light border">&larr; Stock Ledger</a>
-      {% endif %}
+      <div class="d-flex flex-wrap gap-2">
+        {% if endpoint_exists('transfer') %}
+          <a href="{{ url_for('transfer') }}" class="btn btn-sm btn-outline-info">⇄ Transfer</a>
+        {% endif %}
+        {% if endpoint_exists('ledger') %}
+          <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-light border">&larr; Stock Ledger</a>
+        {% endif %}
+      </div>
     </div>
 
     <div class="card border-0 shadow-sm pick-card overflow-hidden">
       <div class="pick-accent-bar"></div>
+
+      <!-- Search, Sort & Triage Pills -->
       <div class="p-3 border-bottom bg-light">
-        <div class="input-group">
-          <span class="input-group-text bg-white border-end-0 text-muted">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-          </span>
-          <input type="text" id="itemSearch" class="form-control border-start-0"
-                 placeholder="Search by SKU or item name..." autocomplete="off">
+        <div class="row g-2 align-items-center mb-2">
+          <div class="col-12 col-sm-8">
+            <div class="input-group input-group-sm">
+              <span class="input-group-text bg-white border-end-0 text-muted">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+              </span>
+              <input type="text" id="itemSearch" class="form-control border-start-0 border-end-0"
+                     placeholder="Search SKU or item name... (press /)" autocomplete="off">
+              <button type="button" id="clearSearchBtn" class="btn btn-outline-secondary bg-white border-start-0 text-muted d-none" aria-label="Clear search">&times;</button>
+            </div>
+          </div>
+
+          <div class="col-12 col-sm-4">
+            <select id="pickSort" class="form-select form-select-sm" aria-label="Sort items">
+              <option value="name">Sort: Name A–Z</option>
+              <option value="qty_asc">Sort: Lowest stock first</option>
+              <option value="qty_desc">Sort: Highest stock first</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <div class="d-flex flex-wrap gap-1" id="statusFilterPills" role="group" aria-label="Filter by stock status">
+            <button type="button" class="filter-pill active" data-filter="all">
+              All <span class="pill-count" id="countAll">0</span>
+            </button>
+            <button type="button" class="filter-pill pill-neg" data-filter="neg">
+              Negative <span class="pill-count" id="countNeg">0</span>
+            </button>
+            <button type="button" class="filter-pill pill-zero" data-filter="zero">
+              Zero <span class="pill-count" id="countZero">0</span>
+            </button>
+            <button type="button" class="filter-pill pill-low" data-filter="low">
+              Low <span class="pill-count" id="countLow">0</span>
+            </button>
+          </div>
+          <span class="small text-muted" id="visibleSummary"></span>
         </div>
       </div>
 
       {% if items %}
         <div class="list-group list-group-flush" id="pickList">
           {% for it in items %}
-            <a href="{{ url_for('adjust_stock', sku=it.sku) }}"
-               class="list-group-item list-group-item-action pick-row d-flex justify-content-between align-items-center gap-3 px-3 py-3"
-               data-search="{{ (it.sku ~ ' ' ~ it.name)|lower }}">
-              <div class="min-w-0">
+            {% set qty_num = (it.on_hand if it.on_hand is defined and it.on_hand is not none else 0) | float %}
+            {% if it.is_negative or qty_num < 0 %}
+              {% set row_status = 'neg' %}
+            {% elif qty_num == 0 %}
+              {% set row_status = 'zero' %}
+            {% elif it.is_low %}
+              {% set row_status = 'low' %}
+            {% else %}
+              {% set row_status = 'ok' %}
+            {% endif %}
+
+            <div class="list-group-item pick-row d-flex justify-content-between align-items-center gap-2 px-3 py-2"
+                 data-search="{{ (it.sku ~ ' ' ~ it.name ~ ' ' ~ (it.unit or '')) | lower }}"
+                 data-name="{{ (it.name or it.sku) | lower }}"
+                 data-qty="{{ qty_num }}"
+                 data-status="{{ row_status }}">
+              <a href="{{ url_for('adjust_stock', sku=it.sku) }}"
+                 class="pick-main-link flex-grow-1 min-w-0 text-decoration-none py-1">
                 <div class="d-flex align-items-center flex-wrap gap-2">
                   <span class="fw-semibold text-dark text-truncate">{{ it.name }}</span>
                   <span class="badge pick-sku">{{ it.sku }}</span>
+                  {% if row_status == 'neg' %}
+                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Negative</span>
+                  {% elif row_status == 'zero' %}
+                    <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">Out</span>
+                  {% elif row_status == 'low' %}
+                    <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Low</span>
+                  {% endif %}
                 </div>
-              </div>
+              </a>
+
               <div class="d-flex align-items-center gap-2 flex-shrink-0">
-                {% if it.is_negative %}
-                  <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">
-                    {{ it.on_hand_display }} {{ it.unit }}
-                  </span>
-                {% elif it.is_low %}
-                  <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle px-2 py-1">
-                    {{ it.on_hand_display }} {{ it.unit }}
-                  </span>
-                {% else %}
-                  <span class="badge bg-light text-dark border px-2 py-1">
-                    {{ it.on_hand_display }} {{ it.unit }}
-                  </span>
+                <span class="badge font-monospace px-2 py-1
+                  {% if row_status == 'neg' %}bg-danger-subtle text-danger border border-danger-subtle
+                  {% elif row_status == 'low' %}bg-warning-subtle text-warning-emphasis border border-warning-subtle
+                  {% elif row_status == 'zero' %}bg-light text-muted border
+                  {% else %}bg-light text-dark border{% endif %}">
+                  {% if it.on_hand_display is defined %}{{ it.on_hand_display }}{% else %}{{ it.on_hand or 0 }}{% endif %} {{ it.unit }}
+                </span>
+
+                {% if endpoint_exists('transfer') %}
+                  <a href="{{ url_for('transfer', sku=it.sku) }}"
+                     class="btn btn-sm btn-light border py-0 px-2 text-muted pick-trf-btn"
+                     title="Transfer {{ it.sku }} between bins"
+                     aria-label="Transfer {{ it.sku }}">⇄</a>
                 {% endif %}
-                <span class="text-muted small">&rarr;</span>
+
+                <a href="{{ url_for('adjust_stock', sku=it.sku) }}"
+                   class="btn btn-sm btn-outline-primary py-0 px-2 fw-semibold">
+                  Adjust
+                </a>
               </div>
-            </a>
+            </div>
           {% endfor %}
         </div>
+
         <div id="noPickMatches" class="p-4 text-center text-muted small d-none">
-          No items match your search.
+          <div class="mb-2">No items match your current search or filter.</div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="resetPickFilters">Reset filters</button>
         </div>
       {% else %}
         <div class="p-4 text-center text-muted">
@@ -73,26 +151,114 @@
 <script>
 document.addEventListener('DOMContentLoaded', function () {
   const input = document.getElementById('itemSearch');
-  const rows = Array.from(document.querySelectorAll('#pickList .pick-row'));
+  const clearBtn = document.getElementById('clearSearchBtn');
+  const sortSelect = document.getElementById('pickSort');
+  const listEl = document.getElementById('pickList');
+  const pillsWrap = document.getElementById('statusFilterPills');
   const empty = document.getElementById('noPickMatches');
-  if (!input || !rows.length) return;
+  const resetBtn = document.getElementById('resetPickFilters');
+  const visibleSummary = document.getElementById('visibleSummary');
 
-  input.addEventListener('input', function () {
-    const q = input.value.trim().toLowerCase();
+  const rows = listEl ? Array.from(listEl.querySelectorAll('.pick-row')) : [];
+  let activeFilter = 'all';
+
+  // Compute live counts per status pill
+  const counts = { all: rows.length, neg: 0, zero: 0, low: 0 };
+  rows.forEach(r => {
+    const st = r.dataset.status || 'ok';
+    if (st === 'neg') counts.neg++;
+    if (st === 'zero') counts.zero++;
+    if (st === 'low') counts.low++;
+  });
+  document.getElementById('countAll').textContent = String(counts.all);
+  document.getElementById('countNeg').textContent = String(counts.neg);
+  document.getElementById('countZero').textContent = String(counts.zero);
+  document.getElementById('countLow').textContent = String(counts.low);
+
+  function applySort() {
+    if (!listEl || !rows.length) return;
+    const mode = sortSelect ? sortSelect.value : 'name';
+    const sorted = rows.slice().sort((a, b) => {
+      if (mode === 'qty_asc') return Number(a.dataset.qty || 0) - Number(b.dataset.qty || 0);
+      if (mode === 'qty_desc') return Number(b.dataset.qty || 0) - Number(a.dataset.qty || 0);
+      return (a.dataset.name || '').localeCompare(b.dataset.name || '');
+    });
+    const frag = document.createDocumentFragment();
+    sorted.forEach(r => frag.appendChild(r));
+    listEl.appendChild(frag);
+  }
+
+  function applyFilters() {
+    const q = input ? input.value.trim().toLowerCase() : '';
+    if (clearBtn) clearBtn.classList.toggle('d-none', !q);
+
     let visible = 0;
     rows.forEach(row => {
-      const match = !q || (row.dataset.search || '').includes(q);
-      row.classList.toggle('d-none', !match);
-      if (match) visible++;
+      const matchSearch = !q || (row.dataset.search || '').includes(q);
+      const matchStatus = activeFilter === 'all' || row.dataset.status === activeFilter;
+      const show = matchSearch && matchStatus;
+      row.classList.toggle('d-none', !show);
+      if (show) visible++;
     });
-    if (empty) empty.classList.toggle('d-none', visible > 0);
+
+    if (empty) empty.classList.toggle('d-none', visible > 0 || rows.length === 0);
+    if (visibleSummary) {
+      visibleSummary.textContent = rows.length ? `Showing ${visible} of ${rows.length}` : '';
+    }
+  }
+
+  if (input) input.addEventListener('input', applyFilters);
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      input.value = '';
+      applyFilters();
+      input.focus();
+    });
+  }
+  if (sortSelect) sortSelect.addEventListener('change', () => { applySort(); applyFilters(); });
+
+  if (pillsWrap) {
+    pillsWrap.addEventListener('click', (e) => {
+      const pill = e.target.closest('.filter-pill');
+      if (!pill) return;
+      activeFilter = pill.getAttribute('data-filter') || 'all';
+      pillsWrap.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p === pill));
+      applyFilters();
+    });
+  }
+
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      if (input) input.value = '';
+      activeFilter = 'all';
+      if (pillsWrap) {
+        pillsWrap.querySelectorAll('.filter-pill').forEach(p => {
+          p.classList.toggle('active', p.getAttribute('data-filter') === 'all');
+        });
+      }
+      applyFilters();
+    });
+  }
+
+  // Press "/" anywhere outside an input to jump to search
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '/' && input && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement || {}).tagName)) {
+      e.preventDefault();
+      input.focus();
+    }
   });
+
+  applyFilters();
 });
 </script>
 
 <style>
 .adjust-pick-page .pick-shell {
-  max-width: 720px;
+  max-width: 780px;
+}
+.adjust-pick-page .pick-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
 }
 .adjust-pick-page .pick-card {
   border-radius: 0.85rem;
@@ -100,7 +266,7 @@ document.addEventListener('DOMContentLoaded', function () {
 }
 .adjust-pick-page .pick-accent-bar {
   height: 4px;
-  background: linear-gradient(90deg, #4f46e5, #0ea5e9);
+  background: linear-gradient(90deg, #4f46e5, #0891b2);
 }
 .adjust-pick-page .pick-sku {
   background: #f1f5f9;
@@ -110,12 +276,69 @@ document.addEventListener('DOMContentLoaded', function () {
   font-size: 0.72rem;
   font-weight: 600;
 }
+.adjust-pick-page .pick-row {
+  transition: background-color 0.14s ease;
+}
 .adjust-pick-page .pick-row:hover {
   background: #f8fafc;
+}
+.adjust-pick-page .pick-main-link:hover .text-dark {
+  color: #4f46e5 !important;
+}
+.adjust-pick-page .pick-trf-btn:hover {
+  color: #0891b2 !important;
+  border-color: #67e8f9 !important;
+  background: #ecfeff !important;
 }
 .adjust-pick-page #pickList {
   max-height: 62vh;
   overflow-y: auto;
+}
+
+/* Status filter pills */
+.adjust-pick-page .filter-pill {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.adjust-pick-page .filter-pill:hover {
+  background: #f1f5f9;
+}
+.adjust-pick-page .pill-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.68rem;
+  background: rgba(15, 23, 42, 0.07);
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+}
+.adjust-pick-page .filter-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+.adjust-pick-page .filter-pill.active .pill-count {
+  background: rgba(255, 255, 255, 0.2);
+}
+.adjust-pick-page .filter-pill.pill-neg.active {
+  background: #dc2626;
+  border-color: #dc2626;
+}
+.adjust-pick-page .filter-pill.pill-low.active {
+  background: #d97706;
+  border-color: #d97706;
+}
+.adjust-pick-page .filter-pill.pill-zero.active {
+  background: #475569;
+  border-color: #475569;
 }
 </style>
 {% endblock %}

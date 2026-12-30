@@ -1,0 +1,1782 @@
+{% extends "layout.html" %}
+{% block title %}Stock Transfer — Move Inventory{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-2 transfer-page">
+
+  <!-- Page Header -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <div class="small text-muted mb-1">
+        {% if endpoint_exists('items') %}
+          <a href="{{ url_for('items') }}" class="text-decoration-none text-muted">Items</a>
+          <span class="mx-1">/</span>
+        {% endif %}
+        <span class="text-dark fw-medium">Stock Transfer</span>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold trf-title">Stock Transfer</h4>
+        <span id="transferStatusBadge" class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">Draft</span>
+        <span id="connBadge" class="badge bg-success-subtle text-success border border-success-subtle">Online</span>
+        <button type="button" id="flushQueueBtn" class="btn btn-sm btn-warning py-0 px-2 fw-semibold d-none"></button>
+      </div>
+      <small class="text-muted">Relocate inventory between bins or dispatch stock to another warehouse</small>
+    </div>
+
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      {% if endpoint_exists('locations') %}
+        <a href="{{ url_for('locations') }}" class="btn btn-sm btn-outline-secondary">Locations</a>
+      {% endif %}
+      {% if endpoint_exists('ledger') %}
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">Ledger</a>
+      {% endif %}
+      {% if endpoint_exists('items') %}
+        <a href="{{ url_for('items') }}" class="btn btn-sm btn-light border">&larr; Items</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Live KPI Strip -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card trf-card kpi-card kpi-cyan h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active lines</div>
+            <div class="kpi-value" id="statActiveLines">0</div>
+            <div class="kpi-sub" id="statLinesSub">Add items below</div>
+          </div>
+          <div class="kpi-icon kpi-icon-cyan" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card trf-card kpi-card kpi-violet h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Units moving</div>
+            <div class="kpi-value kpi-value-violet" id="statTotalUnits">0</div>
+            <div class="kpi-sub">Total stock relocated</div>
+          </div>
+          <div class="kpi-icon kpi-icon-violet" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card trf-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Unique SKUs</div>
+            <div class="kpi-value" id="statUniqueSkus">0</div>
+            <div class="kpi-sub" id="statSkuSub">On-hand total unchanged</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card trf-card kpi-card kpi-slate h-100 border-0 shadow-sm" id="statRouteCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div class="min-w-0">
+            <div class="kpi-label">Route status</div>
+            <div class="kpi-value kpi-value-sm text-dark" id="statRouteText">Unset</div>
+            <div class="kpi-sub text-truncate" id="statRouteSub">Pick origin &amp; destination</div>
+          </div>
+          <div class="kpi-icon kpi-icon-slate" id="statRouteIcon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6" cy="6" r="3"></circle>
+              <circle cx="18" cy="18" r="3"></circle>
+              <path d="M8.5 6H15a3 3 0 0 1 3 3v6"></path>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <form id="transferForm" novalidate>
+    <input type="hidden" id="transfer_mode" value="bin">
+
+    <!-- Animated Command Route Hero Banner -->
+    <div class="route-hero rounded-4 shadow-sm mb-3 p-3 p-md-4" id="routeHeroBanner">
+      <div class="row g-3 align-items-center">
+        <!-- Origin -->
+        <div class="col-12 col-md-5">
+          <div class="route-node route-node-from">
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <span class="pulse-dot pulse-cyan"></span>
+              <span class="route-node-eyebrow">Origin / From</span>
+              <span class="badge bg-cyan-glass ms-auto font-monospace" id="visFromCode">---</span>
+            </div>
+            <div class="route-node-title text-truncate" id="visFromName">Choose source bin</div>
+          </div>
+        </div>
+
+        <!-- Animated Track + Swap -->
+        <div class="col-12 col-md-2 d-flex flex-column align-items-center justify-content-center py-1">
+          <div class="route-track-wrap w-100 d-flex align-items-center justify-content-center gap-2" id="visRouteTrack">
+            <span class="flow-line d-none d-md-block"></span>
+            <button type="button" class="swap-btn" id="swapLocationsBtn" title="Swap origin and destination" aria-label="Swap origin and destination">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9"></polyline>
+                <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+                <polyline points="7 23 3 19 7 15"></polyline>
+                <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+              </svg>
+            </button>
+            <span class="flow-line flow-line-right d-none d-md-block"></span>
+          </div>
+          <div class="route-track-caption mt-1" id="visRouteStatus">Select route</div>
+        </div>
+
+        <!-- Destination -->
+        <div class="col-12 col-md-5">
+          <div class="route-node route-node-to">
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <span class="pulse-dot pulse-violet"></span>
+              <span class="route-node-eyebrow">Destination / To</span>
+              <span class="badge bg-violet-glass ms-auto font-monospace" id="visToCode">---</span>
+            </div>
+            <div class="route-node-title text-truncate" id="visToName">Choose destination bin</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 pt-2 border-top border-white border-opacity-10">
+        <div class="d-flex align-items-center flex-wrap gap-2">
+          <span class="badge bg-white bg-opacity-10 text-white fw-normal" id="visUnitsBadge">0 units queued to move</span>
+          {% if (locations or []) | length < 2 %}
+            <span class="badge bg-warning text-dark fw-semibold">Add at least 2 locations to complete transfers</span>
+          {% endif %}
+        </div>
+        <!-- Mode Toggle -->
+        <div class="mode-switch" role="group" aria-label="Transfer mode">
+          <button type="button" class="mode-btn active" id="modeBinBtn" data-mode="bin">Bin-to-Bin</button>
+          <button type="button" class="mode-btn" id="modeWarehouseBtn" data-mode="warehouse">Inter-Warehouse</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row g-3 align-items-start">
+
+      <!-- Left: Route Details, Reason & Optional Transit Crew -->
+      <div class="col-12 col-lg-5">
+        <div class="card trf-card border-0 shadow-sm overflow-hidden trf-sticky">
+          <div class="trf-accent-bar"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3">
+            <h6 class="mb-0 fw-bold text-dark">Transfer Details &amp; Route</h6>
+            <small class="text-muted">Set default locations, reason, and optional transit info</small>
+          </div>
+
+          <div class="card-body p-3">
+            <!-- Document refs -->
+            <div class="row g-2 mb-3">
+              <div class="col-6">
+                <label for="transfer_no" class="form-label small fw-medium mb-1">Transfer No</label>
+                <input id="transfer_no" class="form-control form-control-sm font-monospace bg-light" placeholder="Auto on confirm" readonly>
+              </div>
+              <div class="col-6">
+                <label for="transfer_ref" class="form-label small fw-medium mb-1">Internal Ref <span class="text-muted fw-normal">(opt.)</span></label>
+                <input id="transfer_ref" class="form-control form-control-sm font-monospace" placeholder="e.g. REQ-402">
+              </div>
+            </div>
+
+            <!-- Default Origin & Destination -->
+            <div class="section-label mb-2">Default Transfer Route</div>
+            <div class="route-picker rounded-3 border p-3 mb-3">
+              <div class="mb-2">
+                <label for="from_location_id" class="form-label small fw-medium mb-1 d-flex align-items-center gap-1">
+                  <span class="mini-dot mini-dot-cyan"></span>
+                  <span>From location (Origin) *</span>
+                </label>
+                <select id="from_location_id" class="form-select form-select-sm">
+                  <option value="">Select origin location...</option>
+                  {% for loc in locations or [] %}
+                    <option value="{{ loc.id }}" data-name="{{ loc.name }}" data-code="{{ loc.code or '' }}">
+                      {{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+
+              <div>
+                <label for="to_location_id" class="form-label small fw-medium mb-1 d-flex align-items-center gap-1">
+                  <span class="mini-dot mini-dot-violet"></span>
+                  <span>To location (Destination) *</span>
+                </label>
+                <select id="to_location_id" class="form-select form-select-sm">
+                  <option value="">Select destination location...</option>
+                  {% for loc in locations or [] %}
+                    <option value="{{ loc.id }}" data-name="{{ loc.name }}" data-code="{{ loc.code or '' }}">
+                      {{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}
+                    </option>
+                  {% endfor %}
+                </select>
+              </div>
+              <div class="form-text small mt-2 mb-0">Individual lines inherit this route unless you toggle <em>Custom route</em> on a line.</div>
+            </div>
+
+            <!-- Reason chips -->
+            <div class="section-label mb-2">Transfer Reason</div>
+            <div class="d-flex flex-wrap gap-1 mb-2" id="reasonChips">
+              <button type="button" class="reason-chip" data-reason="Restock">Restock</button>
+              <button type="button" class="reason-chip" data-reason="Consolidation">Consolidation</button>
+              <button type="button" class="reason-chip" data-reason="Re-slotting">Re-slotting</button>
+              <button type="button" class="reason-chip" data-reason="Quarantine">Quarantine</button>
+              <button type="button" class="reason-chip" data-reason="Branch Dispatch">Branch Dispatch</button>
+            </div>
+            <input id="reasonInput" class="form-control form-control-sm mb-3" placeholder="Or type a custom reason (optional)">
+
+            <!-- Optional Transit Crew (expanded in Inter-Warehouse mode) -->
+            <div id="transitCrewSection" class="transit-section d-none mb-3">
+              <div class="section-label mb-2">Transit Vehicle &amp; Crew</div>
+              <div class="rounded-3 border bg-light p-3">
+                <div class="mb-2">
+                  <label for="vehicle_id" class="form-label small fw-medium mb-1">Vehicle</label>
+                  <select id="vehicle_id" class="form-select form-select-sm mb-1">
+                    <option value="">Select vehicle...</option>
+                    {% for v in vehicles or [] %}
+                      <option value="{{ v.id }}">{{ v.reg_no }}{% if v.make_model %} — {{ v.make_model }}{% endif %}</option>
+                    {% endfor %}
+                  </select>
+                  <input id="vehicle_reg_other" class="form-control form-control-sm font-monospace" placeholder="Or type reg no (e.g. KDA 123A)">
+                </div>
+
+                <div class="mb-2">
+                  <label for="driver_id" class="form-label small fw-medium mb-1">Driver</label>
+                  <select id="driver_id" class="form-select form-select-sm mb-1">
+                    <option value="">Select driver...</option>
+                    {% for d in drivers or [] %}
+                      <option value="{{ d.id }}" data-phone="{{ d.phone or '' }}">{{ d.name }}{% if d.phone %} — {{ d.phone }}{% endif %}</option>
+                    {% endfor %}
+                  </select>
+                  <div class="row g-1">
+                    <div class="col-6">
+                      <input id="driver_name_other" class="form-control form-control-sm" placeholder="Or type name">
+                    </div>
+                    <div class="col-6">
+                      <input id="driver_phone_other" type="tel" class="form-control form-control-sm" placeholder="Driver phone">
+                    </div>
+                  </div>
+                  <div class="form-text small" id="driverPhoneHint">Selecting a driver loads their phone number from the database.</div>
+                </div>
+
+                <div>
+                  <label for="{% if turnboys %}turnboy_id{% else %}turnboy_name_other{% endif %}" class="form-label small fw-medium mb-1">Turnboy <span class="text-muted fw-normal">(assistant)</span></label>
+                  {% if turnboys %}
+                    <select id="turnboy_id" class="form-select form-select-sm mb-1">
+                      <option value="">Select turnboy...</option>
+                      {% for tb in turnboys %}
+                        <option value="{{ tb.id }}" data-phone="{{ tb.phone or '' }}">{{ tb.name }}{% if tb.phone %} — {{ tb.phone }}{% endif %}</option>
+                      {% endfor %}
+                    </select>
+                  {% endif %}
+                  <div class="row g-1">
+                    <div class="col-6">
+                      <input id="turnboy_name_other" class="form-control form-control-sm" placeholder="{% if turnboys %}Or type name{% else %}Turnboy name{% endif %}">
+                    </div>
+                    <div class="col-6">
+                      <input id="turnboy_phone_other" type="tel" class="form-control form-control-sm" placeholder="Turnboy phone">
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Remarks -->
+            <div>
+              <label for="remarks" class="form-label small fw-medium mb-1">Remarks <span class="text-muted fw-normal">(optional)</span></label>
+              <textarea id="remarks" class="form-control form-control-sm" rows="2" placeholder="Handling notes, pallet ID, seal number..."></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Quick-Add Bar + Line Items -->
+      <div class="col-12 col-lg-7">
+        <div class="card trf-card border-0 shadow-sm overflow-hidden">
+          <div class="trf-accent-bar-alt"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <h6 class="mb-0 fw-bold text-dark">Items to Transfer</h6>
+              <small class="text-muted">Scan a SKU or add items line-by-line (decimals supported)</small>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 fw-semibold" id="addTransferLine">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"></line>
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+              </svg>
+              <span>Add line</span>
+            </button>
+          </div>
+
+          <div class="card-body p-3">
+            <!-- Quick Barcode / Search Add Bar -->
+            <div class="quick-add-box rounded-3 p-2 mb-3">
+              <div class="input-group input-group-sm">
+                <span class="input-group-text bg-white border-end-0 text-muted">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                  </svg>
+                </span>
+                <input type="text"
+                       id="quickAddInput"
+                       class="form-control border-start-0"
+                       list="transferSkuDatalist"
+                       placeholder="Scan SKU or search item name, then press Enter to quick-add..."
+                       autocomplete="off">
+                <button type="button" class="btn btn-dark fw-semibold px-3" id="quickAddBtn">Quick add</button>
+              </div>
+              <datalist id="transferSkuDatalist">
+                {% for it in items or [] %}
+                  <option value="{{ it.sku }}">{{ it.name }} ({{ it.unit or 'pcs' }})</option>
+                {% endfor %}
+              </datalist>
+              <div id="quickAddFeedback" class="small text-muted mt-1 px-1 d-none"></div>
+            </div>
+
+            <!-- Prefill chip when opened via /transfer?sku=... -->
+            <div id="prefillNotice" class="alert alert-info py-2 px-3 small d-none mb-3 d-flex justify-content-between align-items-center">
+              <span id="prefillNoticeText"></span>
+              <button type="button" class="btn-close py-2" aria-label="Dismiss" id="prefillNoticeClose"></button>
+            </div>
+
+            <div id="transferLines" class="d-flex flex-column gap-3 mb-3"></div>
+
+            <div id="transferAlert" class="alert alert-danger py-2 px-3 small d-none mb-3" role="alert" aria-live="polite"></div>
+            <div id="transferSuccess" class="alert alert-success py-3 px-3 small d-none mb-3" role="status" aria-live="polite"></div>
+
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="clearLines">Clear lines</button>
+              <div class="d-flex align-items-center gap-2">
+                <span class="small text-muted d-none d-sm-inline" id="footerSummaryText">0 lines &middot; 0 units</span>
+                <button type="submit" class="btn btn-trf-submit px-4 fw-semibold" id="confirmTransfer">
+                  Confirm transfer &amp; generate note
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </form>
+</div>
+
+<!-- Line item template -->
+<template id="transfer-line-template">
+  <div class="transfer-line p-3 rounded-3 border bg-white">
+    <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="badge bg-light text-dark border line-num">Line #1</span>
+        <span class="badge bg-route-chip fw-normal line-route-pill">Uses default route</span>
+        <span class="badge bg-light text-muted border fw-normal d-none bin-stock-badge"></span>
+        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-none dup-route-badge">Duplicate line</span>
+        <span class="badge bg-danger-subtle text-danger border border-danger-subtle d-none stock-warn-badge"></span>
+      </div>
+      <div class="d-flex align-items-center gap-1">
+        <button type="button" class="btn btn-sm btn-light border py-0 px-2 toggle-custom-route" title="Override origin/destination for this line only">Custom route</button>
+        <button type="button" class="btn btn-sm btn-light border py-0 px-2 duplicate-line" title="Duplicate line" aria-label="Duplicate line">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-line" title="Remove line" aria-label="Remove line">&times;</button>
+      </div>
+    </div>
+
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-md-5">
+        <label class="form-label small text-muted mb-1">Item SKU *</label>
+        <select class="form-select form-select-sm t_sku" name="t_sku">
+          <option value="" data-unit="pcs">Select SKU...</option>
+          {% for it in items or [] %}
+            <option value="{{ it.sku }}"
+                    data-unit="{{ it.unit or 'pcs' }}"
+                    data-name="{{ it.name }}"
+                    {% if it.on_hand is defined and it.on_hand is not none %}data-on-hand="{{ it.on_hand }}"{% endif %}>
+              {{ it.sku }} — {{ it.name }} ({{ it.unit or 'pcs' }})
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="col-5 col-md-2">
+        <label class="form-label small text-muted mb-1">Qty *</label>
+        <input type="number" class="form-control form-control-sm t_qty" name="t_qty" value="1" min="0.0001" step="any" inputmode="decimal">
+      </div>
+
+      <div class="col-7 col-md-3">
+        <label class="form-label small text-muted mb-1">Batch ID</label>
+        <input type="text" class="form-control form-control-sm font-monospace t_batch" name="t_batch" placeholder="Optional">
+      </div>
+
+      <div class="col-12 col-md-2">
+        <label class="form-label small text-muted mb-1">Expiry</label>
+        <input type="date" class="form-control form-control-sm t_expiry" name="t_expiry">
+      </div>
+    </div>
+
+    <!-- Optional Per-Line Origin / Destination Override -->
+    <div class="custom-route-fields row g-2 mt-2 pt-2 border-top d-none">
+      <div class="col-12 col-sm-6">
+        <label class="form-label small text-muted mb-1">Line Origin (From)</label>
+        <select class="form-select form-select-sm t_from_loc" name="t_from_loc">
+          <option value="">Use default origin</option>
+          {% for loc in locations or [] %}
+            <option value="{{ loc.id }}">{{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-12 col-sm-6">
+        <label class="form-label small text-muted mb-1">Line Destination (To)</label>
+        <select class="form-select form-select-sm t_to_loc" name="t_to_loc">
+          <option value="">Use default destination</option>
+          {% for loc in locations or [] %}
+            <option value="{{ loc.id }}">{{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+  </div>
+</template>
+
+<!-- Per-location stock map computed server-side from stock_ledger -->
+<script type="application/json" id="stockMapData">{{ (stock_by_loc or {}) | tojson }}</script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  // Strip any stale listeners attached by shared static/js/app.js
+  (function stripForeignHandlers() {
+    const oldForm = document.getElementById('transferForm');
+    if (!oldForm) return;
+    const newForm = oldForm.cloneNode(true);
+    oldForm.parentNode.replaceChild(newForm, oldForm);
+  })();
+
+  const QUEUE_KEY = 'wms_queue';
+  const ENDPOINT = '/api/transfer';
+  const DEFAULT_BTN_TEXT = 'Confirm transfer & generate note';
+
+  let stockByLoc = {};
+  try {
+    const rawMap = document.getElementById('stockMapData');
+    stockByLoc = rawMap ? (JSON.parse(rawMap.textContent) || {}) : {};
+  } catch (e) {
+    stockByLoc = {};
+  }
+
+  const form = document.getElementById('transferForm');
+  const transferModeInput = document.getElementById('transfer_mode');
+  const modeBinBtn = document.getElementById('modeBinBtn');
+  const modeWarehouseBtn = document.getElementById('modeWarehouseBtn');
+  const transitCrewSection = document.getElementById('transitCrewSection');
+
+  const transferNoInput = document.getElementById('transfer_no');
+  const transferRefInput = document.getElementById('transfer_ref');
+  const statusBadge = document.getElementById('transferStatusBadge');
+  const connBadge = document.getElementById('connBadge');
+  const flushQueueBtn = document.getElementById('flushQueueBtn');
+
+  const fromLocSelect = document.getElementById('from_location_id');
+  const toLocSelect = document.getElementById('to_location_id');
+  const swapBtn = document.getElementById('swapLocationsBtn');
+  const routeHeroBanner = document.getElementById('routeHeroBanner');
+  const visFromCode = document.getElementById('visFromCode');
+  const visFromName = document.getElementById('visFromName');
+  const visToCode = document.getElementById('visToCode');
+  const visToName = document.getElementById('visToName');
+  const visRouteStatus = document.getElementById('visRouteStatus');
+  const visUnitsBadge = document.getElementById('visUnitsBadge');
+
+  const reasonChips = document.getElementById('reasonChips');
+  const reasonInput = document.getElementById('reasonInput');
+  const remarksInput = document.getElementById('remarks');
+
+  const vehicleSelect = document.getElementById('vehicle_id');
+  const vehicleRegOther = document.getElementById('vehicle_reg_other');
+  const driverSelect = document.getElementById('driver_id');
+  const driverNameOther = document.getElementById('driver_name_other');
+  const driverPhoneOther = document.getElementById('driver_phone_other');
+  const driverPhoneHint = document.getElementById('driverPhoneHint');
+  const turnboySelect = document.getElementById('turnboy_id');
+  const turnboyNameOther = document.getElementById('turnboy_name_other');
+  const turnboyPhoneOther = document.getElementById('turnboy_phone_other');
+
+  const quickAddInput = document.getElementById('quickAddInput');
+  const quickAddBtn = document.getElementById('quickAddBtn');
+  const quickAddFeedback = document.getElementById('quickAddFeedback');
+  const addBtn = document.getElementById('addTransferLine');
+  const clearBtn = document.getElementById('clearLines');
+  const confirmBtn = document.getElementById('confirmTransfer');
+  const linesContainer = document.getElementById('transferLines');
+  const templateEl = document.getElementById('transfer-line-template');
+  const alertBox = document.getElementById('transferAlert');
+  const successBox = document.getElementById('transferSuccess');
+  const prefillNotice = document.getElementById('prefillNotice');
+  const prefillNoticeText = document.getElementById('prefillNoticeText');
+  const prefillNoticeClose = document.getElementById('prefillNoticeClose');
+
+  let isSubmitting = false;
+  let isConfirmed = false;
+  let isFlushingQueue = false;
+
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function formatQty(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return '0';
+    return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  }
+
+  function getOptionMeta(selectEl) {
+    if (!selectEl || !selectEl.value) return { id: '', name: '', code: '' };
+    const opt = selectEl.options[selectEl.selectedIndex];
+    return {
+      id: selectEl.value,
+      name: opt ? (opt.getAttribute('data-name') || opt.textContent.trim()) : '',
+      code: opt ? (opt.getAttribute('data-code') || '') : ''
+    };
+  }
+
+  function getLocationLabel(locId) {
+    if (!locId) return '';
+    const opt = Array.from(fromLocSelect.options).find(o => o.value === String(locId));
+    return opt ? (opt.getAttribute('data-name') || opt.textContent.trim()) : '';
+  }
+
+  // Mode toggle (Bin-to-Bin vs Inter-Warehouse)
+  function setMode(mode) {
+    transferModeInput.value = mode;
+    const isWarehouse = mode === 'warehouse';
+    modeBinBtn.classList.toggle('active', !isWarehouse);
+    modeWarehouseBtn.classList.toggle('active', isWarehouse);
+    transitCrewSection.classList.toggle('d-none', !isWarehouse);
+  }
+  modeBinBtn.addEventListener('click', () => { if (!isConfirmed) setMode('bin'); });
+  modeWarehouseBtn.addEventListener('click', () => { if (!isConfirmed) setMode('warehouse'); });
+
+  // Reason quick chips
+  reasonChips.addEventListener('click', function (e) {
+    if (isConfirmed) return;
+    const chip = e.target.closest('.reason-chip');
+    if (!chip) return;
+    const val = chip.getAttribute('data-reason') || '';
+    const wasActive = chip.classList.contains('active');
+    reasonChips.querySelectorAll('.reason-chip').forEach(c => c.classList.remove('active'));
+    if (wasActive) {
+      reasonInput.value = '';
+    } else {
+      chip.classList.add('active');
+      reasonInput.value = val;
+    }
+  });
+  reasonInput.addEventListener('input', function () {
+    const typed = reasonInput.value.trim().toLowerCase();
+    reasonChips.querySelectorAll('.reason-chip').forEach(c => {
+      c.classList.toggle('active', (c.getAttribute('data-reason') || '').toLowerCase() === typed);
+    });
+  });
+
+  // Vehicle / Driver / Turnboy sync (Inter-Warehouse mode)
+  vehicleSelect.addEventListener('change', () => {
+    if (vehicleSelect.value) vehicleRegOther.value = '';
+  });
+  vehicleRegOther.addEventListener('input', () => {
+    if (vehicleRegOther.value.trim()) vehicleSelect.value = '';
+  });
+
+  driverSelect.addEventListener('change', () => {
+    if (driverSelect.value) {
+      driverNameOther.value = '';
+      const opt = driverSelect.options[driverSelect.selectedIndex];
+      const phone = opt ? (opt.getAttribute('data-phone') || '') : '';
+      driverPhoneOther.value = phone;
+      driverPhoneOther.dataset.autofilled = phone ? 'true' : 'false';
+      driverPhoneHint.textContent = phone
+        ? 'Loaded from database — edit if using an alternate phone.'
+        : 'No phone stored for this driver; enter one if needed.';
+    } else {
+      if (driverPhoneOther.dataset.autofilled === 'true') {
+        driverPhoneOther.value = '';
+        driverPhoneOther.dataset.autofilled = 'false';
+      }
+      driverPhoneHint.textContent = 'Selecting a driver loads their phone number from the database.';
+    }
+  });
+  driverNameOther.addEventListener('input', () => {
+    if (driverNameOther.value.trim()) {
+      driverSelect.value = '';
+      if (driverPhoneOther.dataset.autofilled === 'true') {
+        driverPhoneOther.value = '';
+        driverPhoneOther.dataset.autofilled = 'false';
+      }
+    }
+  });
+  driverPhoneOther.addEventListener('input', () => {
+    driverPhoneOther.dataset.autofilled = 'false';
+  });
+
+  if (turnboySelect) {
+    turnboySelect.addEventListener('change', () => {
+      if (turnboySelect.value) {
+        turnboyNameOther.value = '';
+        const opt = turnboySelect.options[turnboySelect.selectedIndex];
+        const phone = opt ? (opt.getAttribute('data-phone') || '') : '';
+        turnboyPhoneOther.value = phone;
+        turnboyPhoneOther.dataset.autofilled = phone ? 'true' : 'false';
+      } else if (turnboyPhoneOther.dataset.autofilled === 'true') {
+        turnboyPhoneOther.value = '';
+        turnboyPhoneOther.dataset.autofilled = 'false';
+      }
+    });
+  }
+  turnboyNameOther.addEventListener('input', () => {
+    if (turnboySelect && turnboyNameOther.value.trim()) {
+      turnboySelect.value = '';
+      if (turnboyPhoneOther.dataset.autofilled === 'true') {
+        turnboyPhoneOther.value = '';
+        turnboyPhoneOther.dataset.autofilled = 'false';
+      }
+    }
+  });
+  turnboyPhoneOther.addEventListener('input', () => {
+    turnboyPhoneOther.dataset.autofilled = 'false';
+  });
+
+  // Live Route Visualizer + Swap Button
+  function updateRouteUI() {
+    const fromMeta = getOptionMeta(fromLocSelect);
+    const toMeta = getOptionMeta(toLocSelect);
+    const sameLoc = Boolean(fromMeta.id && toMeta.id && fromMeta.id === toMeta.id);
+    const ready = Boolean(fromMeta.id && toMeta.id && !sameLoc);
+
+    visFromCode.textContent = fromMeta.code || (fromMeta.id ? `#${fromMeta.id}` : '---');
+    visFromName.textContent = fromMeta.name || 'Choose source bin';
+    visToCode.textContent = toMeta.code || (toMeta.id ? `#${toMeta.id}` : '---');
+    visToName.textContent = toMeta.name || 'Choose destination bin';
+
+    routeHeroBanner.classList.toggle('is-conflict', sameLoc);
+    routeHeroBanner.classList.toggle('is-ready', ready);
+
+    const card = document.getElementById('statRouteCard');
+    const text = document.getElementById('statRouteText');
+    const sub = document.getElementById('statRouteSub');
+    const icon = document.getElementById('statRouteIcon');
+    card.classList.remove('kpi-emerald', 'kpi-rose', 'kpi-slate');
+
+    if (sameLoc) {
+      visRouteStatus.textContent = 'Same location!';
+      card.classList.add('kpi-rose');
+      text.textContent = 'Conflict';
+      text.className = 'kpi-value kpi-value-sm text-danger';
+      sub.textContent = 'From & To must differ';
+      icon.className = 'kpi-icon kpi-icon-rose';
+    } else if (ready) {
+      visRouteStatus.textContent = 'Route ready';
+      card.classList.add('kpi-emerald');
+      text.textContent = 'Ready';
+      text.className = 'kpi-value kpi-value-sm text-success';
+      sub.textContent = `${fromMeta.code || fromMeta.name} → ${toMeta.code || toMeta.name}`;
+      icon.className = 'kpi-icon kpi-icon-emerald';
+    } else if (fromMeta.id || toMeta.id) {
+      visRouteStatus.textContent = fromMeta.id ? 'Pick destination' : 'Pick origin';
+      card.classList.add('kpi-slate');
+      text.textContent = 'Partial';
+      text.className = 'kpi-value kpi-value-sm text-dark';
+      sub.textContent = fromMeta.id ? 'Need To bin' : 'Need From bin';
+      icon.className = 'kpi-icon kpi-icon-slate';
+    } else {
+      visRouteStatus.textContent = 'Select route';
+      card.classList.add('kpi-slate');
+      text.textContent = 'Unset';
+      text.className = 'kpi-value kpi-value-sm text-dark';
+      sub.textContent = 'Pick origin & destination';
+      icon.className = 'kpi-icon kpi-icon-slate';
+    }
+  }
+
+  fromLocSelect.addEventListener('change', () => { updateRouteUI(); refreshLineMetrics(); });
+  toLocSelect.addEventListener('change', () => { updateRouteUI(); refreshLineMetrics(); });
+
+  swapBtn.addEventListener('click', function () {
+    if (isConfirmed) return;
+    const prevFrom = fromLocSelect.value;
+    fromLocSelect.value = toLocSelect.value;
+    toLocSelect.value = prevFrom;
+    swapBtn.classList.remove('is-spinning');
+    void swapBtn.offsetWidth;
+    swapBtn.classList.add('is-spinning');
+    updateRouteUI();
+    refreshLineMetrics();
+  });
+
+  function isRowUntouched(row) {
+    const sku = row.querySelector('.t_sku').value.trim();
+    const rawQty = row.querySelector('.t_qty').value.trim();
+    const batch = row.querySelector('.t_batch').value.trim();
+    const expiry = row.querySelector('.t_expiry').value.trim();
+    const customOpen = !row.querySelector('.custom-route-fields').classList.contains('d-none');
+    return (!sku && !batch && !expiry && !customOpen && (rawQty === '' || rawQty === '1'));
+  }
+
+  function refreshLineMetrics() {
+    const rows = Array.from(linesContainer.querySelectorAll('.transfer-line'));
+    const routeCounts = new Map();
+    const reqByBin = new Map();
+    const uniqueSkus = new Set();
+    let activeCount = 0;
+    let totalUnits = 0;
+
+    rows.forEach((row, i) => {
+      row.querySelector('.line-num').textContent = `Line #${i + 1}`;
+      const sku = row.querySelector('.t_sku').value.trim();
+      const qtyNum = Number(row.querySelector('.t_qty').value);
+      const batch = row.querySelector('.t_batch').value.trim();
+      const customFrom = row.querySelector('.t_from_loc').value.trim();
+      const customTo = row.querySelector('.t_to_loc').value.trim();
+      const effFrom = customFrom || fromLocSelect.value;
+      const effTo = customTo || toLocSelect.value;
+
+      const routePill = row.querySelector('.line-route-pill');
+      if (customFrom || customTo) {
+        const fLbl = getLocationLabel(effFrom) || 'Unset';
+        const tLbl = getLocationLabel(effTo) || 'Unset';
+        routePill.textContent = `${fLbl} → ${tLbl}`;
+        routePill.className = (effFrom && effTo && effFrom === effTo)
+          ? 'badge bg-danger-subtle text-danger border border-danger-subtle line-route-pill'
+          : 'badge bg-route-custom fw-medium line-route-pill';
+      } else {
+        routePill.textContent = 'Uses default route';
+        routePill.className = 'badge bg-route-chip fw-normal line-route-pill';
+      }
+
+      if (sku) {
+        uniqueSkus.add(sku);
+        const dupKey = `${sku}|${effFrom}|${effTo}|${batch}`;
+        routeCounts.set(dupKey, (routeCounts.get(dupKey) || 0) + 1);
+        if (effFrom && Number.isFinite(qtyNum) && qtyNum > 0) {
+          const binKey = `${sku}|${effFrom}`;
+          reqByBin.set(binKey, (reqByBin.get(binKey) || 0) + qtyNum);
+        }
+      }
+
+      if (!isRowUntouched(row)) {
+        activeCount++;
+        if (Number.isFinite(qtyNum) && qtyNum > 0) totalUnits += qtyNum;
+      }
+    });
+
+    rows.forEach(row => {
+      const skuSel = row.querySelector('.t_sku');
+      const sku = skuSel.value.trim();
+      const opt = skuSel.selectedIndex >= 0 ? skuSel.options[skuSel.selectedIndex] : null;
+      const unit = opt ? (opt.getAttribute('data-unit') || 'pcs') : 'pcs';
+      const batch = row.querySelector('.t_batch').value.trim();
+      const effFrom = row.querySelector('.t_from_loc').value.trim() || fromLocSelect.value;
+      const effTo = row.querySelector('.t_to_loc').value.trim() || toLocSelect.value;
+
+      const dupKey = `${sku}|${effFrom}|${effTo}|${batch}`;
+      row.querySelector('.dup-route-badge').classList.toggle('d-none', !(sku && (routeCounts.get(dupKey) || 0) > 1));
+
+      const binBadge = row.querySelector('.bin-stock-badge');
+      const warnBadge = row.querySelector('.stock-warn-badge');
+      const binQty = (sku && effFrom && stockByLoc[sku] && stockByLoc[sku][effFrom] !== undefined)
+        ? Number(stockByLoc[sku][effFrom])
+        : null;
+
+      if (sku && binQty !== null && Number.isFinite(binQty)) {
+        binBadge.textContent = `${formatQty(binQty)} ${unit} in origin`;
+        binBadge.classList.remove('d-none');
+        const totalReq = reqByBin.get(`${sku}|${effFrom}`) || 0;
+        if (totalReq > binQty) {
+          warnBadge.textContent = `Exceeds bin (${formatQty(totalReq)} req)`;
+          warnBadge.classList.remove('d-none');
+        } else {
+          warnBadge.classList.add('d-none');
+        }
+      } else {
+        binBadge.classList.add('d-none');
+        warnBadge.classList.add('d-none');
+      }
+    });
+
+    document.getElementById('statActiveLines').textContent = String(activeCount);
+    document.getElementById('statLinesSub').textContent = activeCount > 0
+      ? `${rows.length} row${rows.length === 1 ? '' : 's'} shown`
+      : 'Add items below';
+    document.getElementById('statTotalUnits').textContent = formatQty(totalUnits);
+    document.getElementById('statUniqueSkus').textContent = String(uniqueSkus.size);
+    visUnitsBadge.textContent = `${formatQty(totalUnits)} unit${totalUnits === 1 ? '' : 's'} queued to move`;
+    document.getElementById('footerSummaryText').textContent =
+      `${activeCount} ${activeCount === 1 ? 'line' : 'lines'} · ${formatQty(totalUnits)} units`;
+  }
+
+  function addLine(opts = {}) {
+    linesContainer.insertAdjacentHTML('beforeend', templateEl.innerHTML);
+    const row = linesContainer.querySelector('.transfer-line:last-child');
+    if (row && opts.sku) {
+      const sel = row.querySelector('.t_sku');
+      const match = Array.from(sel.options).find(o => o.value && o.value.toLowerCase() === opts.sku.toLowerCase());
+      if (match) sel.value = match.value;
+    }
+    if (row && opts.qty !== undefined) {
+      row.querySelector('.t_qty').value = String(opts.qty);
+    }
+    if (row && (opts.fromLoc || opts.toLoc)) {
+      row.querySelector('.custom-route-fields').classList.remove('d-none');
+      row.querySelector('.toggle-custom-route').classList.add('active');
+      if (opts.fromLoc) row.querySelector('.t_from_loc').value = opts.fromLoc;
+      if (opts.toLoc) row.querySelector('.t_to_loc').value = opts.toLoc;
+    }
+    refreshLineMetrics();
+    if (opts.focus && row) {
+      const target = row.querySelector(opts.sku ? '.t_qty' : '.t_sku');
+      if (target) target.focus();
+    }
+    return row;
+  }
+
+  // Quick-add / Barcode scan logic
+  function showQuickFeedback(msg, isError = false) {
+    quickAddFeedback.textContent = msg;
+    quickAddFeedback.className = isError ? 'small text-danger mt-1 px-1' : 'small text-success mt-1 px-1';
+    quickAddFeedback.classList.remove('d-none');
+    clearTimeout(showQuickFeedback._t);
+    showQuickFeedback._t = setTimeout(() => quickAddFeedback.classList.add('d-none'), 3000);
+  }
+
+  function handleQuickAdd() {
+    if (isConfirmed) return;
+    const raw = quickAddInput.value.trim();
+    if (!raw) return;
+
+    const firstRowOpts = Array.from(templateEl.content.querySelectorAll('.t_sku option'))
+      .filter(o => o.value);
+    const needle = raw.toLowerCase();
+
+    let match = firstRowOpts.find(o => o.value.toLowerCase() === needle);
+    if (!match) {
+      const nameMatches = firstRowOpts.filter(o => (o.getAttribute('data-name') || '').toLowerCase().includes(needle));
+      if (nameMatches.length === 1) match = nameMatches[0];
+    }
+    if (!match) {
+      showQuickFeedback(`No exact match for "${raw}". Pick from the dropdown list.`, true);
+      return;
+    }
+
+    const sku = match.value;
+    const rows = Array.from(linesContainer.querySelectorAll('.transfer-line'));
+
+    // Increment if already present on the default route with blank batch/expiry
+    const existing = rows.find(r => {
+      const rSku = r.querySelector('.t_sku').value;
+      const rBatch = r.querySelector('.t_batch').value.trim();
+      const rExp = r.querySelector('.t_expiry').value.trim();
+      const rCustom = !r.querySelector('.custom-route-fields').classList.contains('d-none');
+      return rSku === sku && !rBatch && !rExp && !rCustom;
+    });
+
+    if (existing) {
+      const qtyEl = existing.querySelector('.t_qty');
+      const next = (Number(qtyEl.value) || 0) + 1;
+      qtyEl.value = String(Math.round(next * 10000) / 10000);
+      existing.classList.remove('line-flash');
+      void existing.offsetWidth;
+      existing.classList.add('line-flash');
+      refreshLineMetrics();
+      showQuickFeedback(`Updated ${sku} quantity to ${qtyEl.value}.`);
+    } else {
+      const blank = rows.find(isRowUntouched);
+      if (blank) {
+        blank.querySelector('.t_sku').value = sku;
+        blank.querySelector('.t_qty').value = '1';
+        blank.classList.remove('line-flash');
+        void blank.offsetWidth;
+        blank.classList.add('line-flash');
+        refreshLineMetrics();
+      } else {
+        const added = addLine({ sku, qty: 1, focus: false });
+        if (added) added.classList.add('line-flash');
+      }
+      showQuickFeedback(`Added ${sku}.`);
+    }
+
+    quickAddInput.value = '';
+    quickAddInput.focus();
+  }
+
+  quickAddBtn.addEventListener('click', handleQuickAdd);
+  quickAddInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleQuickAdd();
+    }
+  });
+
+  function setFormLocked(locked) {
+    form.querySelectorAll('input, select, textarea').forEach(el => {
+      if (el.id === 'transfer_no') return;
+      el.disabled = locked;
+    });
+    [addBtn, quickAddBtn, swapBtn, modeBinBtn, modeWarehouseBtn].forEach(b => { b.disabled = locked; });
+    linesContainer.querySelectorAll('.toggle-custom-route, .duplicate-line, .remove-line').forEach(b => {
+      b.disabled = locked;
+    });
+    clearBtn.textContent = locked ? 'New transfer' : 'Clear lines';
+    clearBtn.className = locked ? 'btn btn-sm btn-outline-success fw-semibold' : 'btn btn-sm btn-outline-secondary';
+  }
+
+  function showAlert(message) {
+    alertBox.textContent = message;
+    alertBox.classList.remove('d-none');
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function hideMessages() {
+    alertBox.classList.add('d-none');
+    alertBox.textContent = '';
+    successBox.className = 'alert alert-success py-3 px-3 small d-none mb-3';
+    successBox.innerHTML = '';
+  }
+
+  function setSubmitting(submitting) {
+    isSubmitting = submitting;
+    if (isConfirmed) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = 'Transfer confirmed';
+      return;
+    }
+    confirmBtn.disabled = submitting;
+    confirmBtn.textContent = submitting ? 'Transferring...' : DEFAULT_BTN_TEXT;
+  }
+
+  function clearLineErrors() {
+    linesContainer.querySelectorAll('.transfer-line').forEach(row => {
+      row.classList.remove('line-error');
+      const errEl = row.querySelector('.line-error-text');
+      if (errEl) errEl.remove();
+    });
+  }
+
+  function showLineErrors(errors, targetRows) {
+    clearLineErrors();
+    if (!errors || typeof errors !== 'object') return;
+    const rows = targetRows || Array.from(linesContainer.querySelectorAll('.transfer-line'));
+    Object.keys(errors).forEach(idxStr => {
+      const idx = parseInt(idxStr, 10);
+      if (Number.isNaN(idx) || !rows[idx]) return;
+      const row = rows[idx];
+      row.classList.add('line-error');
+      const msgs = Array.isArray(errors[idxStr]) ? errors[idxStr] : [String(errors[idxStr])];
+      row.appendChild(makeEl('div', 'line-error-text small text-danger mt-2 fw-medium', msgs.join('; ')));
+    });
+  }
+
+  function resetLines() {
+    linesContainer.innerHTML = '';
+    addLine({ focus: false });
+    clearLineErrors();
+    refreshLineMetrics();
+  }
+
+  function resetEntireForm() {
+    isConfirmed = false;
+    form.reset();
+    setFormLocked(false);
+    setMode('bin');
+    transferNoInput.value = '';
+    reasonChips.querySelectorAll('.reason-chip').forEach(c => c.classList.remove('active'));
+    driverPhoneOther.dataset.autofilled = 'false';
+    turnboyPhoneOther.dataset.autofilled = 'false';
+    statusBadge.textContent = 'Draft';
+    statusBadge.className = 'badge bg-secondary-subtle text-secondary border border-secondary-subtle';
+    prefillNotice.classList.add('d-none');
+    hideMessages();
+    updateRouteUI();
+    resetLines();
+    setSubmitting(false);
+    fromLocSelect.focus();
+  }
+
+  addBtn.addEventListener('click', () => addLine({ focus: true }));
+  clearBtn.addEventListener('click', () => {
+    if (isConfirmed) {
+      resetEntireForm();
+    } else {
+      alertBox.classList.add('d-none');
+      prefillNotice.classList.add('d-none');
+      resetLines();
+    }
+  });
+  if (prefillNoticeClose) {
+    prefillNoticeClose.addEventListener('click', () => prefillNotice.classList.add('d-none'));
+  }
+
+  // Line item actions delegation
+  linesContainer.addEventListener('click', function (e) {
+    if (isConfirmed) return;
+    const toggleBtn = e.target.closest('.toggle-custom-route');
+    const dupBtn = e.target.closest('.duplicate-line');
+    const removeBtn = e.target.closest('.remove-line');
+
+    if (toggleBtn) {
+      const row = toggleBtn.closest('.transfer-line');
+      if (!row) return;
+      const box = row.querySelector('.custom-route-fields');
+      const open = box.classList.toggle('d-none');
+      toggleBtn.classList.toggle('active', !open);
+      if (open) {
+        row.querySelector('.t_from_loc').value = '';
+        row.querySelector('.t_to_loc').value = '';
+      }
+      refreshLineMetrics();
+      return;
+    }
+
+    if (dupBtn) {
+      const src = dupBtn.closest('.transfer-line');
+      if (!src) return;
+      addLine({
+        sku: src.querySelector('.t_sku').value,
+        qty: src.querySelector('.t_qty').value || 1,
+        fromLoc: src.querySelector('.t_from_loc').value,
+        toLoc: src.querySelector('.t_to_loc').value,
+        focus: false
+      });
+      return;
+    }
+
+    if (removeBtn) {
+      const row = removeBtn.closest('.transfer-line');
+      if (!row) return;
+      row.remove();
+      if (!linesContainer.querySelector('.transfer-line')) addLine({ focus: false });
+      refreshLineMetrics();
+    }
+  });
+
+  linesContainer.addEventListener('input', refreshLineMetrics);
+  linesContainer.addEventListener('change', refreshLineMetrics);
+
+  // CSRF & Headers
+  function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : null;
+  }
+
+  function buildHeaders() {
+    const headers = { 'Content-Type': 'application/json' };
+    const csrf = getCsrfToken();
+    if (csrf) headers['X-CSRFToken'] = csrf;
+    return headers;
+  }
+
+  // Offline queue (safely preserves 'issue' / 'receive' items in shared wms_queue)
+  function readQueue() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveQueue(q) {
+    try {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function removeQueuedItem(target) {
+    saveQueue(readQueue().filter(entry => entry && entry.id !== target.id));
+  }
+
+  function updateConnectionUI() {
+    const online = navigator.onLine;
+    const queuedCount = readQueue().filter(x => x && x.action === 'transfer').length;
+    connBadge.textContent = online ? 'Online' : 'Offline — will queue';
+    connBadge.className = online
+      ? 'badge bg-success-subtle text-success border border-success-subtle'
+      : 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle';
+
+    if (queuedCount > 0) {
+      flushQueueBtn.textContent = online ? `Sync ${queuedCount} queued` : `${queuedCount} queued`;
+      flushQueueBtn.disabled = !online || isFlushingQueue;
+      flushQueueBtn.classList.remove('d-none');
+    } else {
+      flushQueueBtn.classList.add('d-none');
+    }
+  }
+
+  flushQueueBtn.addEventListener('click', () => flushQueue().catch(() => {}));
+
+  function showResult(transferId, transferNo, orderRef, fromName, toName, pdfGenerated) {
+    transferNoInput.value = transferNo || '';
+    if (!transferRefInput.value.trim()) transferRefInput.value = orderRef || '';
+
+    isConfirmed = true;
+    setFormLocked(true);
+    setSubmitting(false);
+
+    statusBadge.textContent = transferNo ? `Completed: ${transferNo}` : 'Completed';
+    statusBadge.className = 'badge bg-success-subtle text-success border border-success-subtle';
+
+    alertBox.classList.add('d-none');
+    successBox.className = 'alert alert-success py-3 px-3 small mb-3';
+    successBox.innerHTML = '';
+
+    successBox.appendChild(
+      makeEl('div', 'fw-bold mb-1', `Transfer ${transferNo || ''} completed successfully.`)
+    );
+    successBox.appendChild(
+      makeEl('div', '', `Moved stock from ${fromName || 'origin'} → ${toName || 'destination'} and updated the stock ledger.`)
+    );
+
+    const btnRow = makeEl('div', 'mt-3 d-flex flex-wrap gap-2');
+    if (transferNo) {
+      const printBtn = makeEl('a', 'btn btn-sm btn-outline-dark', 'Print transfer note');
+      printBtn.href = '/transfer/' + encodeURIComponent(transferNo);
+      printBtn.target = '_blank';
+      printBtn.rel = 'noopener';
+      btnRow.appendChild(printBtn);
+    }
+    if (pdfGenerated && transferId !== null && transferId !== undefined && transferId !== '') {
+      const pdfBtn = makeEl('a', 'btn btn-sm btn-outline-primary', 'Download PDF');
+      pdfBtn.href = '/transfer/' + encodeURIComponent(transferId) + '/pdf';
+      pdfBtn.target = '_blank';
+      pdfBtn.rel = 'noopener';
+      btnRow.appendChild(pdfBtn);
+    }
+    const newBtn = makeEl('button', 'btn btn-sm btn-success fw-semibold', 'New transfer');
+    newBtn.type = 'button';
+    newBtn.addEventListener('click', resetEntireForm);
+    btnRow.appendChild(newBtn);
+
+    successBox.appendChild(btnRow);
+    successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // Submit handler
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (isSubmitting || isConfirmed) return;
+
+    hideMessages();
+    clearLineErrors();
+
+    const transfer_mode = transferModeInput.value || 'bin';
+    const headerFrom = fromLocSelect.value;
+    const headerTo = toLocSelect.value;
+
+    const allRows = Array.from(linesContainer.querySelectorAll('.transfer-line'));
+    const activeEntries = [];
+    const clientLineErrors = {};
+
+    allRows.forEach(row => {
+      if (isRowUntouched(row)) return;
+      const skuEl = row.querySelector('.t_sku');
+      const qtyEl = row.querySelector('.t_qty');
+      const batchEl = row.querySelector('.t_batch');
+      const expEl = row.querySelector('.t_expiry');
+      const customFrom = row.querySelector('.t_from_loc').value.trim();
+      const customTo = row.querySelector('.t_to_loc').value.trim();
+
+      const sku = skuEl.value.trim();
+      const opt = skuEl.selectedIndex >= 0 ? skuEl.options[skuEl.selectedIndex] : null;
+      const unit = opt ? (opt.getAttribute('data-unit') || 'pcs') : 'pcs';
+      const rawQty = qtyEl.value.trim();
+      const qtyNum = Number(rawQty);
+
+      const effFrom = customFrom || headerFrom;
+      const effTo = customTo || headerTo;
+      const rowErrs = [];
+
+      if (!sku) rowErrs.push('Please select a SKU');
+      if (!rawQty || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+        rowErrs.push('Quantity must be greater than 0');
+      }
+      if (!effFrom) rowErrs.push('Origin location (From) is required');
+      if (!effTo) rowErrs.push('Destination location (To) is required');
+      if (effFrom && effTo && effFrom === effTo) {
+        rowErrs.push('Origin and destination must be different');
+      }
+
+      if (rowErrs.length > 0) clientLineErrors[activeEntries.length] = rowErrs;
+
+      activeEntries.push({
+        row,
+        data: {
+          sku,
+          qty: qtyNum,
+          unit,
+          from_location_id: customFrom ? parseInt(customFrom, 10) : null,
+          to_location_id: customTo ? parseInt(customTo, 10) : null,
+          batch_no: batchEl.value.trim(),
+          expiry: expEl.value.trim()
+        }
+      });
+    });
+
+    if (activeEntries.length === 0) {
+      showAlert('Add at least one item line to transfer.');
+      const firstSku = linesContainer.querySelector('.t_sku');
+      if (firstSku) firstSku.focus();
+      return;
+    }
+
+    const activeRows = activeEntries.map(x => x.row);
+    if (Object.keys(clientLineErrors).length > 0) {
+      showLineErrors(clientLineErrors, activeRows);
+      showAlert('Please fix the highlighted transfer errors before confirming.');
+      return;
+    }
+
+    const payload = {
+      transfer_mode,
+      order_ref: transferRefInput.value.trim(),
+      reason: reasonInput.value.trim(),
+      from_location_id: headerFrom ? parseInt(headerFrom, 10) : null,
+      to_location_id: headerTo ? parseInt(headerTo, 10) : null,
+      remarks: remarksInput.value.trim(),
+      vehicle_id: transfer_mode === 'warehouse' ? (vehicleSelect.value || null) : null,
+      vehicle_reg: transfer_mode === 'warehouse' ? vehicleRegOther.value.trim() : '',
+      driver_id: transfer_mode === 'warehouse' ? (driverSelect.value || null) : null,
+      driver_name: transfer_mode === 'warehouse' ? driverNameOther.value.trim() : '',
+      driver_phone: transfer_mode === 'warehouse' ? driverPhoneOther.value.trim() : '',
+      turnboy_id: (transfer_mode === 'warehouse' && turnboySelect && turnboySelect.value) ? turnboySelect.value : null,
+      turnboy_name: transfer_mode === 'warehouse' ? turnboyNameOther.value.trim() : '',
+      turnboy_phone: transfer_mode === 'warehouse' ? turnboyPhoneOther.value.trim() : '',
+      lines: activeEntries.map(x => x.data)
+    };
+
+    if (!navigator.onLine) {
+      const q = readQueue();
+      q.push({
+        id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        action: 'transfer',
+        payload,
+        ts: Date.now()
+      });
+      if (!saveQueue(q)) {
+        showAlert('You are offline and browser storage is unavailable. Please reconnect and try again.');
+        return;
+      }
+      resetEntireForm();
+      updateConnectionUI();
+      successBox.className = 'alert alert-warning py-3 px-3 small mb-3';
+      successBox.textContent = 'Offline: transfer queued locally and will sync automatically when reconnected.';
+      successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(ENDPOINT, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: buildHeaders(),
+        body: JSON.stringify(payload)
+      });
+
+      const raw = await res.text();
+      let j;
+      try {
+        j = JSON.parse(raw);
+      } catch (err) {
+        throw new Error(`Server returned ${res.status} ${res.statusText} (not JSON) from ${ENDPOINT}.`);
+      }
+
+      if (res.ok && j.status === 'ok') {
+        showResult(
+          j.transfer_id,
+          j.transfer_no,
+          j.order_ref,
+          j.from_location,
+          j.to_location,
+          Boolean(j.pdf_generated)
+        );
+      } else if (res.status === 400 && j.errors) {
+        showLineErrors(j.errors, activeRows);
+        showAlert(j.message || 'Validation errors on some lines.');
+      } else {
+        showAlert(j.message || 'Failed to complete transfer.');
+      }
+    } catch (err) {
+      console.error('[transfer.html] submit failed:', err);
+      showAlert('Network error while confirming transfer. Check the ledger before retrying.');
+    } finally {
+      if (!isConfirmed) setSubmitting(false);
+    }
+  });
+
+  // Flush only 'transfer' entries from shared wms_queue
+  async function flushQueue() {
+    if (isFlushingQueue || !navigator.onLine) return;
+    const pending = readQueue().filter(x => x && x.action === 'transfer' && x.payload);
+    if (!pending.length) {
+      updateConnectionUI();
+      return;
+    }
+
+    isFlushingQueue = true;
+    updateConnectionUI();
+    const synced = [];
+    const failed = [];
+
+    try {
+      for (const item of pending) {
+        try {
+          const res = await fetch(ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: buildHeaders(),
+            body: JSON.stringify(item.payload)
+          });
+          const j = await res.json().catch(() => ({ status: 'error' }));
+
+          if (res.ok && j.status === 'ok') {
+            removeQueuedItem(item);
+            if (j.transfer_no) synced.push(j.transfer_no);
+          } else if (res.status === 400 && j.errors) {
+            removeQueuedItem(item);
+            failed.push(j.message || 'validation failed');
+          } else {
+            break;
+          }
+        } catch (err) {
+          break;
+        }
+      }
+    } finally {
+      isFlushingQueue = false;
+      updateConnectionUI();
+    }
+
+    if (synced.length > 0 && successBox.classList.contains('d-none')) {
+      successBox.className = 'alert alert-success py-3 px-3 small mb-3';
+      successBox.textContent = 'Offline transfer queue synced: ' + synced.join(', ') + '.';
+    }
+    if (failed.length > 0) {
+      showAlert('A queued transfer failed validation and was skipped — ' + failed.join('; '));
+    }
+  }
+
+  // Optional ?sku= or ?from= prefill from other pages
+  const params = new URLSearchParams(window.location.search);
+  const prefillFrom = (params.get('from') || '').trim();
+  const prefillTo = (params.get('to') || '').trim();
+  const prefillSku = (params.get('sku') || '').trim();
+
+  if (prefillFrom) fromLocSelect.value = prefillFrom;
+  if (prefillTo) toLocSelect.value = prefillTo;
+
+  if (prefillSku) {
+    const first = addLine({ sku: prefillSku, focus: false });
+    if (first && first.querySelector('.t_sku').value) {
+      prefillNoticeText.textContent = `Preselected ${first.querySelector('.t_sku').value}. Pick your origin, destination, and quantity.`;
+      prefillNotice.classList.remove('d-none');
+    }
+  } else {
+    addLine({ focus: false });
+  }
+
+  updateRouteUI();
+  updateConnectionUI();
+  if (navigator.onLine) flushQueue().catch(() => {});
+  window.addEventListener('online', () => {
+    updateConnectionUI();
+    flushQueue().catch(() => {});
+  });
+  window.addEventListener('offline', updateConnectionUI);
+});
+</script>
+
+<style>
+.transfer-page .trf-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.transfer-page .trf-card {
+  border-radius: 0.9rem;
+  border: 1px solid #e2e8f0 !important;
+}
+.transfer-page .trf-accent-bar {
+  height: 4px;
+  background: linear-gradient(90deg, #0891b2, #6366f1);
+}
+.transfer-page .trf-accent-bar-alt {
+  height: 4px;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6, #06b6d4);
+}
+
+/* Command Route Hero Banner */
+.transfer-page .route-hero {
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #155e75 100%);
+  color: #ffffff;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 0.3s ease;
+}
+.transfer-page .route-hero::after {
+  content: '';
+  position: absolute;
+  inset: -40% -10% auto auto;
+  width: 280px;
+  height: 280px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.25) 0%, transparent 70%);
+  pointer-events: none;
+}
+.transfer-page .route-hero.is-ready {
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 48%, #0e7490 100%);
+}
+.transfer-page .route-hero.is-conflict {
+  background: linear-gradient(135deg, #450a0a 0%, #7f1d1d 55%, #1e293b 100%);
+}
+.transfer-page .route-node {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  border-radius: 0.75rem;
+  padding: 0.85rem 1rem;
+  position: relative;
+  z-index: 1;
+}
+.transfer-page .route-node-eyebrow {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: rgba(255, 255, 255, 0.72);
+}
+.transfer-page .route-node-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+.transfer-page .bg-cyan-glass {
+  background: rgba(6, 182, 212, 0.22);
+  color: #67e8f9;
+  border: 1px solid rgba(103, 232, 249, 0.35);
+}
+.transfer-page .bg-violet-glass {
+  background: rgba(139, 92, 246, 0.26);
+  color: #ddd6fe;
+  border: 1px solid rgba(221, 214, 254, 0.35);
+}
+
+/* Pulse dots */
+.transfer-page .pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.transfer-page .pulse-cyan {
+  background: #22d3ee;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.28);
+}
+.transfer-page .pulse-violet {
+  background: #a78bfa;
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.28);
+}
+
+/* Animated directional flow track */
+.transfer-page .flow-line {
+  flex: 1;
+  height: 2px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(34, 211, 238, 0.9) 0px,
+    rgba(34, 211, 238, 0.9) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  background-size: 24px 2px;
+  animation: trfFlow 1.2s linear infinite;
+}
+.transfer-page .flow-line-right {
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(167, 139, 250, 0.9) 0px,
+    rgba(167, 139, 250, 0.9) 6px,
+    transparent 6px,
+    transparent 12px
+  );
+  background-size: 24px 2px;
+}
+.transfer-page .route-hero.is-conflict .flow-line {
+  background: rgba(248, 113, 113, 0.7);
+  animation: none;
+}
+@keyframes trfFlow {
+  from { background-position: 0 0; }
+  to { background-position: 24px 0; }
+}
+
+.transfer-page .swap-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, transform 0.2s ease;
+  position: relative;
+  z-index: 2;
+}
+.transfer-page .swap-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.25);
+  transform: scale(1.06);
+}
+.transfer-page .swap-btn.is-spinning svg {
+  animation: swapSpin 0.35s ease;
+}
+@keyframes swapSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(180deg); }
+}
+.transfer-page .route-track-caption {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.75);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* Segmented Mode Switch */
+.transfer-page .mode-switch {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 3px;
+  position: relative;
+  z-index: 1;
+}
+.transfer-page .mode-btn {
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 0.28rem 0.85rem;
+  border-radius: 999px;
+  transition: all 0.18s ease;
+  cursor: pointer;
+}
+.transfer-page .mode-btn.active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+
+/* KPI Strip */
+.transfer-page .kpi-card { position: relative; overflow: hidden; }
+.transfer-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.transfer-page .kpi-cyan::before { background: #0891b2; }
+.transfer-page .kpi-violet::before { background: #7c3aed; }
+.transfer-page .kpi-sky::before { background: #0ea5e9; }
+.transfer-page .kpi-emerald::before { background: #10b981; }
+.transfer-page .kpi-rose::before { background: #ef4444; }
+.transfer-page .kpi-slate::before { background: #64748b; }
+.transfer-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.transfer-page .kpi-value {
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.transfer-page .kpi-value-violet { color: #6d28d9; }
+.transfer-page .kpi-value-sm { font-size: 1.35rem; margin-top: 0.3rem; }
+.transfer-page .kpi-sub { font-size: 0.75rem; color: #64748b; margin-top: 0.2rem; }
+.transfer-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.transfer-page .kpi-icon-cyan { background: #ecfeff; color: #0891b2; }
+.transfer-page .kpi-icon-violet { background: #f5f3ff; color: #7c3aed; }
+.transfer-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.transfer-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+.transfer-page .kpi-icon-rose { background: #fee2e2; color: #dc2626; }
+.transfer-page .kpi-icon-slate { background: #f1f5f9; color: #475569; }
+
+/* Controls */
+.transfer-page .section-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+}
+.transfer-page .route-picker {
+  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  border-color: #e2e8f0 !important;
+}
+.transfer-page .mini-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.transfer-page .mini-dot-cyan { background: #0891b2; }
+.transfer-page .mini-dot-violet { background: #7c3aed; }
+
+.transfer-page .reason-chip {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 0.74rem;
+  font-weight: 500;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.transfer-page .reason-chip:hover:not(:disabled) {
+  border-color: #0891b2;
+  color: #0891b2;
+  background: #ecfeff;
+}
+.transfer-page .reason-chip.active {
+  background: linear-gradient(90deg, #0891b2, #6366f1);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.transfer-page .quick-add-box {
+  background: #f1f5f9;
+  border: 1px dashed #cbd5e1;
+}
+
+/* Line cards */
+.transfer-page .transfer-line {
+  border-color: #e2e8f0 !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.2s ease;
+}
+.transfer-page .transfer-line:hover { border-color: #cbd5e1 !important; }
+.transfer-page .transfer-line:focus-within {
+  border-color: #22d3ee !important;
+  box-shadow: 0 0 0 3px rgba(8, 145, 178, 0.1);
+}
+.transfer-page .transfer-line.line-error {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  border-left: 4px solid #ef4444 !important;
+}
+.transfer-page .transfer-line.line-flash {
+  animation: lineFlash 0.55s ease;
+}
+@keyframes lineFlash {
+  0% { background: #ecfeff; border-color: #06b6d4; }
+  100% { background: #ffffff; }
+}
+.transfer-page .line-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+}
+.transfer-page .bg-route-chip {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+  font-size: 0.7rem;
+}
+.transfer-page .bg-route-custom {
+  background: #eef2ff;
+  color: #4338ca;
+  border: 1px solid #c7d2fe;
+  font-size: 0.7rem;
+}
+.transfer-page .toggle-custom-route.active {
+  background: #eef2ff !important;
+  color: #4338ca !important;
+  border-color: #a5b4fc !important;
+}
+
+.transfer-page .btn-trf-submit {
+  background: linear-gradient(90deg, #0891b2, #4f46e5);
+  color: #ffffff;
+  border: 0;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+.transfer-page .btn-trf-submit:hover:not(:disabled) {
+  opacity: 0.94;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+.transfer-page .btn-trf-submit:disabled {
+  opacity: 0.6;
+  color: #ffffff;
+}
+
+@media (min-width: 992px) {
+  .transfer-page .trf-sticky {
+    position: sticky;
+    top: 1rem;
+  }
+}
+@media (max-width: 575.98px) {
+  .transfer-page .kpi-value { font-size: 1.4rem; }
+}
+</style>
+{% endblock %}

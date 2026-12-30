@@ -2706,7 +2706,21 @@ def item_detail(sku):
 
 
 
+import math
+import sqlite3
+from urllib.parse import urlparse
+from flask import abort, current_app, jsonify, redirect, render_template, request, session, url_for
+
 ALLOWED_ADJUST_TYPES = {'adjust', 'receive', 'issue'}
+
+
+def _safe_local_next(candidate, fallback_url):
+    val = _clean_str(candidate)
+    if val.startswith('/') and not val.startswith('//'):
+        parsed = urlparse(val)
+        if not parsed.scheme and not parsed.netloc:
+            return val
+    return fallback_url
 
 
 @app.route('/adjust', methods=['GET'])
@@ -2724,19 +2738,30 @@ def adjust_stock_picker():
         cur.execute("""
             SELECT sku, name, unit, on_hand, reorder_level
             FROM items
-            ORDER BY name ASC, sku ASC
+            ORDER BY LOWER(name) ASC, LOWER(sku) ASC
         """)
         for r in cur.fetchall():
             on_hand_raw = float(r['on_hand'] or 0)
+            if not math.isfinite(on_hand_raw):
+                on_hand_raw = 0.0
             reorder_raw = float(r['reorder_level']) if r['reorder_level'] is not None else None
+            if reorder_raw is not None and not math.isfinite(reorder_raw):
+                reorder_raw = None
+
             items_list.append({
                 'sku': r['sku'],
                 'name': r['name'] or r['sku'],
                 'unit': r['unit'] or 'pcs',
-                'on_hand': on_hand_raw,
+                'on_hand': int(on_hand_raw) if on_hand_raw.is_integer() else round(on_hand_raw, 4),
                 'on_hand_display': _fmt_qty(on_hand_raw),
-                'reorder_level': reorder_raw,
-                'is_low': reorder_raw is not None and reorder_raw > 0 and on_hand_raw <= reorder_raw,
+                'reorder_level': (
+                    int(reorder_raw) if reorder_raw is not None and reorder_raw.is_integer() else reorder_raw
+                ),
+                'is_low': (
+                    reorder_raw is not None
+                    and reorder_raw > 0
+                    and 0 < on_hand_raw <= reorder_raw
+                ),
                 'is_negative': on_hand_raw < 0,
             })
     except Exception:
@@ -2752,7 +2777,7 @@ def adjust_stock_picker():
     )
 
 
-@app.route('/item/<sku>/adjust', methods=['GET', 'POST'])
+@app.route('/item/<path:sku>/adjust', methods=['GET', 'POST'])
 def adjust_stock(sku):
     sku = _clean_str(sku)
     if not sku:
@@ -2761,16 +2786,21 @@ def adjust_stock(sku):
     if sku.lower() == 'adjust' and request.method == 'GET':
         return redirect(url_for('adjust_stock_picker'))
 
-    back_url = (
-        url_for('item_detail', sku=sku)
-        if 'item_detail' in current_app.view_functions
-        else url_for('ledger')
-    )
     allow_negative = globals().get('ALLOW_NEGATIVE_STOCK', True)
+
+    def _build_back_url(target_sku):
+        default_back = (
+            url_for('item_detail', sku=target_sku)
+            if 'item_detail' in current_app.view_functions
+            else url_for('ledger')
+        )
+        return _safe_local_next(request.args.get('next'), default_back)
 
     if request.method == 'GET':
         item_row = None
         locations_list = []
+        loc_stock_map = {}
+        recent_movements = []
         db_failed = False
 
         conn = get_conn()
@@ -2779,13 +2809,108 @@ def adjust_stock(sku):
             cur.execute("""
                 SELECT sku, name, unit, on_hand, reorder_level
                 FROM items
-                WHERE sku = ?
+                WHERE LOWER(sku) = LOWER(?)
             """, (sku,))
             item_row = cur.fetchone()
 
             if item_row:
-                cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+                canonical_sku = item_row['sku']
+                loc_cols = _get_table_columns(cur, 'locations')
+                sl_cols = _get_table_columns(cur, 'stock_ledger')
+
+                code_sel = "code," if 'code' in loc_cols else "'' AS code,"
+                cur.execute(f"SELECT id, {code_sel} name FROM locations ORDER BY LOWER(name) ASC")
                 locations_list = [dict(r) for r in cur.fetchall()]
+
+                # Per-bin stock balances for live location preview in adjust_stock.html
+                all_stock = _compute_stock_by_location(cur, sl_cols)
+                loc_stock_map = all_stock.get(canonical_sku, {})
+
+                # Recent 5 ledger entries for this SKU
+                if sl_cols:
+                    ts_expr = (
+                        "sl.when_ts" if 'when_ts' in sl_cols
+                        else ("sl.created_at" if 'created_at' in sl_cols else "''")
+                    )
+                    if 'txn_type' in sl_cols and 'movement_type' in sl_cols:
+                        type_expr = "COALESCE(NULLIF(sl.txn_type, ''), NULLIF(sl.movement_type, ''), '')"
+                    elif 'txn_type' in sl_cols:
+                        type_expr = "COALESCE(sl.txn_type, '')"
+                    elif 'movement_type' in sl_cols:
+                        type_expr = "COALESCE(sl.movement_type, '')"
+                    else:
+                        type_expr = "''"
+
+                    if 'sku' in sl_cols and 'item_sku' in sl_cols:
+                        sku_expr = "COALESCE(NULLIF(sl.sku, ''), NULLIF(sl.item_sku, ''), '')"
+                    elif 'item_sku' in sl_cols:
+                        sku_expr = "COALESCE(sl.item_sku, '')"
+                    elif 'sku' in sl_cols:
+                        sku_expr = "COALESCE(sl.sku, '')"
+                    else:
+                        sku_expr = "''"
+
+                    ref_expr = "COALESCE(sl.reference, '')" if 'reference' in sl_cols else "''"
+                    joins = []
+                    if 'location_id' in sl_cols:
+                        joins.append("LEFT JOIN locations l_main ON l_main.id = sl.location_id")
+                        loc_main_expr = "COALESCE(l_main.name, '')"
+                    else:
+                        loc_main_expr = "''"
+
+                    if 'from_location_id' in sl_cols:
+                        joins.append("LEFT JOIN locations l_from ON l_from.id = sl.from_location_id")
+                        loc_from_expr = "COALESCE(l_from.name, '')"
+                    else:
+                        loc_from_expr = "''"
+
+                    if 'to_location_id' in sl_cols:
+                        joins.append("LEFT JOIN locations l_to ON l_to.id = sl.to_location_id")
+                        loc_to_expr = "COALESCE(l_to.name, '')"
+                    else:
+                        loc_to_expr = "''"
+
+                    order_col = "sl.id DESC" if 'id' in sl_cols else f"{ts_expr} DESC"
+
+                    cur.execute(f"""
+                        SELECT {ts_expr} AS created_at,
+                               {type_expr} AS movement_type,
+                               sl.qty AS qty,
+                               {ref_expr} AS reference,
+                               {loc_main_expr} AS loc_main,
+                               {loc_from_expr} AS loc_from,
+                               {loc_to_expr} AS loc_to
+                        FROM stock_ledger sl
+                        {' '.join(joins)}
+                        WHERE LOWER({sku_expr}) = LOWER(?)
+                        ORDER BY {order_col}
+                        LIMIT 5
+                    """, (canonical_sku,))
+
+                    for mv in cur.fetchall():
+                        mtype = (mv['movement_type'] or '').upper()
+                        l_main = mv['loc_main'] or ''
+                        l_from = mv['loc_from'] or ''
+                        l_to = mv['loc_to'] or ''
+
+                        if mtype == 'TRANSFER_OUT' and l_main and l_to and l_main != l_to:
+                            loc_label = f"{l_main} → {l_to}"
+                        elif mtype == 'TRANSFER_IN' and l_main and l_from and l_main != l_from:
+                            loc_label = f"{l_main} ← {l_from}"
+                        elif l_from and l_to and l_from != l_to:
+                            loc_label = f"{l_from} → {l_to}"
+                        else:
+                            loc_label = l_main or l_to or l_from or ''
+
+                        qty_display, qty_sign = _fmt_ledger_qty(mv['qty'], movement_type=mtype)
+                        recent_movements.append({
+                            'created_at': _fmt_ledger_ts(mv['created_at']),
+                            'movement_type': mtype,
+                            'location': loc_label,
+                            'qty_display': qty_display,
+                            'qty_sign': qty_sign,
+                            'reference': mv['reference'] or '',
+                        })
         except Exception:
             db_failed = True
             app.logger.exception("Failed to load adjust_stock page for %s", sku)
@@ -2801,12 +2926,14 @@ def adjust_stock(sku):
         if not math.isfinite(on_hand_raw):
             on_hand_raw = 0.0
         reorder_raw = float(item_row['reorder_level']) if item_row['reorder_level'] is not None else None
+        if reorder_raw is not None and not math.isfinite(reorder_raw):
+            reorder_raw = None
 
         item_data = {
             'sku': item_row['sku'],
             'name': item_row['name'] or item_row['sku'],
             'unit': item_row['unit'] or 'pcs',
-            'on_hand': int(on_hand_raw) if on_hand_raw.is_integer() else on_hand_raw,
+            'on_hand': int(on_hand_raw) if on_hand_raw.is_integer() else round(on_hand_raw, 4),
             'on_hand_display': _fmt_qty(on_hand_raw),
             'reorder_level': (
                 int(reorder_raw) if reorder_raw is not None and reorder_raw.is_integer() else reorder_raw
@@ -2818,7 +2945,9 @@ def adjust_stock(sku):
             sku=item_data['sku'],
             item=item_data,
             locations=locations_list,
-            back_url=back_url,
+            loc_stock_map=loc_stock_map,
+            recent_movements=recent_movements,
+            back_url=_build_back_url(item_data['sku']),
             allow_negative=allow_negative,
             user=session.get('username'),
             csrf_token=generate_csrf()
@@ -2856,7 +2985,11 @@ def adjust_stock(sku):
     else:
         signed_qty = qty
 
-    clean_qty = int(signed_qty) if signed_qty.is_integer() else round(signed_qty, 4)
+    rounded_qty = round(signed_qty, 4)
+    if rounded_qty == 0:
+        return jsonify({'status': 'error', 'message': 'Quantity is too small (minimum 0.0001).'}), 400
+    clean_qty = int(rounded_qty) if rounded_qty.is_integer() else rounded_qty
+
     reference = _clean_str(data.get('reference')) or None
     batch_no = _clean_str(data.get('batch_no') or data.get('batch_id') or data.get('batch')) or None
     note = _clean_str(data.get('note')) or None
@@ -2867,19 +3000,29 @@ def adjust_stock(sku):
         cur = conn.cursor()
         cur.execute("BEGIN IMMEDIATE")
 
-        cur.execute("SELECT sku, name, unit, on_hand FROM items WHERE sku = ?", (sku,))
+        cur.execute(
+            "SELECT sku, name, unit, on_hand FROM items WHERE LOWER(sku) = LOWER(?)",
+            (sku,)
+        )
         item_row = cur.fetchone()
         if not item_row:
             conn.rollback()
             return jsonify({'status': 'error', 'message': f"Item '{sku}' was not found."}), 404
 
+        canonical_sku = item_row['sku']
         current_on_hand = float(item_row['on_hand'] or 0)
-        new_on_hand_raw = current_on_hand + float(clean_qty)
-        if not allow_negative and new_on_hand_raw < 0:
+        if not math.isfinite(current_on_hand):
+            current_on_hand = 0.0
+
+        # Round before negative check to avoid float artifacts (e.g. 0.3 - 0.1 - 0.2 = -2.77e-17)
+        projected_raw = round(current_on_hand + float(clean_qty), 4)
+        if projected_raw == 0:
+            projected_raw = 0.0
+        if not allow_negative and projected_raw < 0:
             conn.rollback()
             return jsonify({
                 'status': 'error',
-                'message': f"Insufficient stock for {sku} (available: {_fmt_qty(current_on_hand)})."
+                'message': f"Insufficient stock for {canonical_sku} (available: {_fmt_qty(current_on_hand)})."
             }), 400
 
         try:
@@ -2890,18 +3033,19 @@ def adjust_stock(sku):
             conn.rollback()
             return jsonify({'status': 'error', 'message': str(loc_err)}), 400
 
+        item_cols = _get_table_columns(cur, 'items')
         sl_cols = _get_table_columns(cur, 'stock_ledger')
         sl_data = {}
 
         if 'sku' in sl_cols:
-            sl_data['sku'] = sku
+            sl_data['sku'] = canonical_sku
         if 'item_sku' in sl_cols:
-            sl_data['item_sku'] = sku
+            sl_data['item_sku'] = canonical_sku
         if 'qty' in sl_cols:
             sl_data['qty'] = clean_qty
         if 'txn_type' in sl_cols:
             sl_data['txn_type'] = txn_type.upper()
-        elif 'movement_type' in sl_cols:
+        if 'movement_type' in sl_cols:
             sl_data['movement_type'] = txn_type.upper()
         if 'location_id' in sl_cols and location_id is not None:
             sl_data['location_id'] = location_id
@@ -2913,7 +3057,7 @@ def adjust_stock(sku):
             sl_data['reference'] = reference
         if 'batch_no' in sl_cols:
             sl_data['batch_no'] = batch_no
-        elif 'batch_id' in sl_cols:
+        if 'batch_id' in sl_cols:
             sl_data['batch_id'] = batch_no
         if 'created_by' in sl_cols:
             sl_data['created_by'] = username
@@ -2925,7 +3069,7 @@ def adjust_stock(sku):
         if 'when_ts' in sl_cols:
             sl_cols_list.append('when_ts')
             sl_vals_sql.append("datetime('now')")
-        elif 'created_at' in sl_cols:
+        if 'created_at' in sl_cols:
             sl_cols_list.append('created_at')
             sl_vals_sql.append("datetime('now')")
 
@@ -2934,29 +3078,297 @@ def adjust_stock(sku):
             tuple(sl_data.values())
         )
 
-        cur.execute(
-            "UPDATE items SET on_hand = COALESCE(on_hand, 0) + ?, updated_at = datetime('now') WHERE sku = ?",
-            (clean_qty, sku)
-        )
+        if 'updated_at' in item_cols:
+            cur.execute(
+                "UPDATE items SET on_hand = COALESCE(on_hand, 0) + ?, updated_at = datetime('now') WHERE sku = ?",
+                (clean_qty, canonical_sku)
+            )
+        else:
+            cur.execute(
+                "UPDATE items SET on_hand = COALESCE(on_hand, 0) + ? WHERE sku = ?",
+                (clean_qty, canonical_sku)
+            )
+
+        cur.execute("SELECT COALESCE(on_hand, 0) AS on_hand FROM items WHERE sku = ?", (canonical_sku,))
+        persisted_raw = round(float(cur.fetchone()['on_hand'] or 0), 4)
+        new_on_hand = int(persisted_raw) if persisted_raw.is_integer() else persisted_raw
         conn.commit()
 
-        new_on_hand = int(new_on_hand_raw) if new_on_hand_raw.is_integer() else round(new_on_hand_raw, 4)
         return jsonify({
             'status': 'ok',
-            'sku': sku,
+            'sku': canonical_sku,
             'txn_type': txn_type.upper(),
             'qty': clean_qty,
             'location_id': location_id,
             'location': location_name or None,
             'new_on_hand': new_on_hand,
-            'redirect_url': back_url,
+            'redirect_url': _build_back_url(canonical_sku),
         }), 200
+    except sqlite3.OperationalError:
+        conn.rollback()
+        app.logger.exception("Database busy while adjusting stock for %s", sku)
+        return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
     except Exception:
         conn.rollback()
         app.logger.exception("Failed to adjust stock for %s", sku)
         return jsonify({'status': 'error', 'message': 'Failed to adjust stock.'}), 500
     finally:
         conn.close()
+
+# ALLOWED_ADJUST_TYPES = {'adjust', 'receive', 'issue'}
+
+
+# @app.route('/adjust', methods=['GET'])
+# @app.route('/item/adjust', methods=['GET'])
+# def adjust_stock_picker():
+#     """Item picker so sidebar links never need a hardcoded placeholder SKU."""
+#     selected_sku = _clean_str(request.args.get('sku'))
+#     if selected_sku and selected_sku.lower() != 'adjust':
+#         return redirect(url_for('adjust_stock', sku=selected_sku))
+
+#     items_list = []
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("""
+#             SELECT sku, name, unit, on_hand, reorder_level
+#             FROM items
+#             ORDER BY name ASC, sku ASC
+#         """)
+#         for r in cur.fetchall():
+#             on_hand_raw = float(r['on_hand'] or 0)
+#             reorder_raw = float(r['reorder_level']) if r['reorder_level'] is not None else None
+#             items_list.append({
+#                 'sku': r['sku'],
+#                 'name': r['name'] or r['sku'],
+#                 'unit': r['unit'] or 'pcs',
+#                 'on_hand': on_hand_raw,
+#                 'on_hand_display': _fmt_qty(on_hand_raw),
+#                 'reorder_level': reorder_raw,
+#                 'is_low': reorder_raw is not None and reorder_raw > 0 and on_hand_raw <= reorder_raw,
+#                 'is_negative': on_hand_raw < 0,
+#             })
+#     except Exception:
+#         app.logger.exception("Failed to load items for adjust stock picker")
+#     finally:
+#         conn.close()
+
+#     return render_template(
+#         'adjust_pick.html',
+#         items=items_list,
+#         user=session.get('username'),
+#         csrf_token=generate_csrf()
+#     )
+
+
+# @app.route('/item/<sku>/adjust', methods=['GET', 'POST'])
+# def adjust_stock(sku):
+#     sku = _clean_str(sku)
+#     if not sku:
+#         abort(404)
+
+#     if sku.lower() == 'adjust' and request.method == 'GET':
+#         return redirect(url_for('adjust_stock_picker'))
+
+#     back_url = (
+#         url_for('item_detail', sku=sku)
+#         if 'item_detail' in current_app.view_functions
+#         else url_for('ledger')
+#     )
+#     allow_negative = globals().get('ALLOW_NEGATIVE_STOCK', True)
+
+#     if request.method == 'GET':
+#         item_row = None
+#         locations_list = []
+#         db_failed = False
+
+#         conn = get_conn()
+#         try:
+#             cur = conn.cursor()
+#             cur.execute("""
+#                 SELECT sku, name, unit, on_hand, reorder_level
+#                 FROM items
+#                 WHERE sku = ?
+#             """, (sku,))
+#             item_row = cur.fetchone()
+
+#             if item_row:
+#                 cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+#                 locations_list = [dict(r) for r in cur.fetchall()]
+#         except Exception:
+#             db_failed = True
+#             app.logger.exception("Failed to load adjust_stock page for %s", sku)
+#         finally:
+#             conn.close()
+
+#         if db_failed:
+#             abort(500)
+#         if not item_row:
+#             abort(404)
+
+#         on_hand_raw = float(item_row['on_hand'] or 0)
+#         if not math.isfinite(on_hand_raw):
+#             on_hand_raw = 0.0
+#         reorder_raw = float(item_row['reorder_level']) if item_row['reorder_level'] is not None else None
+
+#         item_data = {
+#             'sku': item_row['sku'],
+#             'name': item_row['name'] or item_row['sku'],
+#             'unit': item_row['unit'] or 'pcs',
+#             'on_hand': int(on_hand_raw) if on_hand_raw.is_integer() else on_hand_raw,
+#             'on_hand_display': _fmt_qty(on_hand_raw),
+#             'reorder_level': (
+#                 int(reorder_raw) if reorder_raw is not None and reorder_raw.is_integer() else reorder_raw
+#             ),
+#         }
+
+#         return render_template(
+#             'adjust_stock.html',
+#             sku=item_data['sku'],
+#             item=item_data,
+#             locations=locations_list,
+#             back_url=back_url,
+#             allow_negative=allow_negative,
+#             user=session.get('username'),
+#             csrf_token=generate_csrf()
+#         )
+
+#     # POST: validate JSON payload
+#     if sku.lower() == 'adjust':
+#         return jsonify({'status': 'error', 'message': 'Select a valid item SKU first.'}), 400
+
+#     data = request.get_json(silent=True)
+#     if not isinstance(data, dict):
+#         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+#     txn_type = (_clean_str(data.get('txn_type')) or 'adjust').lower()
+#     if txn_type not in ALLOWED_ADJUST_TYPES:
+#         return jsonify({'status': 'error', 'message': 'Invalid movement type.'}), 400
+
+#     raw_qty = data.get('qty')
+#     if isinstance(raw_qty, bool) or raw_qty is None or str(raw_qty).strip() == '':
+#         return jsonify({'status': 'error', 'message': 'Quantity must be a valid number.'}), 400
+#     try:
+#         qty = float(raw_qty)
+#     except (TypeError, ValueError):
+#         return jsonify({'status': 'error', 'message': 'Quantity must be a valid number.'}), 400
+
+#     if not math.isfinite(qty) or qty == 0:
+#         return jsonify({'status': 'error', 'message': 'Quantity must be a non-zero number.'}), 400
+
+#     # Normalize sign by movement type: Receive always adds, Issue always subtracts;
+#     # Adjustment preserves the sign entered by the user.
+#     if txn_type == 'receive':
+#         signed_qty = abs(qty)
+#     elif txn_type == 'issue':
+#         signed_qty = -abs(qty)
+#     else:
+#         signed_qty = qty
+
+#     clean_qty = int(signed_qty) if signed_qty.is_integer() else round(signed_qty, 4)
+#     reference = _clean_str(data.get('reference')) or None
+#     batch_no = _clean_str(data.get('batch_no') or data.get('batch_id') or data.get('batch')) or None
+#     note = _clean_str(data.get('note')) or None
+#     username = _clean_str(session.get('username')) or 'web'
+
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("BEGIN IMMEDIATE")
+
+#         cur.execute("SELECT sku, name, unit, on_hand FROM items WHERE sku = ?", (sku,))
+#         item_row = cur.fetchone()
+#         if not item_row:
+#             conn.rollback()
+#             return jsonify({'status': 'error', 'message': f"Item '{sku}' was not found."}), 404
+
+#         current_on_hand = float(item_row['on_hand'] or 0)
+#         new_on_hand_raw = current_on_hand + float(clean_qty)
+#         if not allow_negative and new_on_hand_raw < 0:
+#             conn.rollback()
+#             return jsonify({
+#                 'status': 'error',
+#                 'message': f"Insufficient stock for {sku} (available: {_fmt_qty(current_on_hand)})."
+#             }), 400
+
+#         try:
+#             location_id, location_name = _resolve_location(
+#                 cur, data.get('location_id'), data.get('location')
+#             )
+#         except ValueError as loc_err:
+#             conn.rollback()
+#             return jsonify({'status': 'error', 'message': str(loc_err)}), 400
+
+#         sl_cols = _get_table_columns(cur, 'stock_ledger')
+#         sl_data = {}
+
+#         if 'sku' in sl_cols:
+#             sl_data['sku'] = sku
+#         if 'item_sku' in sl_cols:
+#             sl_data['item_sku'] = sku
+#         if 'qty' in sl_cols:
+#             sl_data['qty'] = clean_qty
+#         if 'txn_type' in sl_cols:
+#             sl_data['txn_type'] = txn_type.upper()
+#         elif 'movement_type' in sl_cols:
+#             sl_data['movement_type'] = txn_type.upper()
+#         if 'location_id' in sl_cols and location_id is not None:
+#             sl_data['location_id'] = location_id
+#         if clean_qty > 0 and 'to_location_id' in sl_cols and location_id is not None:
+#             sl_data['to_location_id'] = location_id
+#         if clean_qty < 0 and 'from_location_id' in sl_cols and location_id is not None:
+#             sl_data['from_location_id'] = location_id
+#         if 'reference' in sl_cols:
+#             sl_data['reference'] = reference
+#         if 'batch_no' in sl_cols:
+#             sl_data['batch_no'] = batch_no
+#         elif 'batch_id' in sl_cols:
+#             sl_data['batch_id'] = batch_no
+#         if 'created_by' in sl_cols:
+#             sl_data['created_by'] = username
+#         if 'notes' in sl_cols:
+#             sl_data['notes'] = note
+
+#         sl_cols_list = list(sl_data.keys())
+#         sl_vals_sql = ['?' for _ in sl_cols_list]
+#         if 'when_ts' in sl_cols:
+#             sl_cols_list.append('when_ts')
+#             sl_vals_sql.append("datetime('now')")
+#         elif 'created_at' in sl_cols:
+#             sl_cols_list.append('created_at')
+#             sl_vals_sql.append("datetime('now')")
+
+#         cur.execute(
+#             f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
+#             tuple(sl_data.values())
+#         )
+
+#         cur.execute(
+#             "UPDATE items SET on_hand = COALESCE(on_hand, 0) + ?, updated_at = datetime('now') WHERE sku = ?",
+#             (clean_qty, sku)
+#         )
+#         conn.commit()
+
+#         new_on_hand = int(new_on_hand_raw) if new_on_hand_raw.is_integer() else round(new_on_hand_raw, 4)
+#         return jsonify({
+#             'status': 'ok',
+#             'sku': sku,
+#             'txn_type': txn_type.upper(),
+#             'qty': clean_qty,
+#             'location_id': location_id,
+#             'location': location_name or None,
+#             'new_on_hand': new_on_hand,
+#             'redirect_url': back_url,
+#         }), 200
+#     except Exception:
+#         conn.rollback()
+#         app.logger.exception("Failed to adjust stock for %s", sku)
+#         return jsonify({'status': 'error', 'message': 'Failed to adjust stock.'}), 500
+#     finally:
+#         conn.close()
+
+
+
 
 # @app.route('/item/<sku>/adjust', methods=['GET', 'POST'])
 # def adjust_stock(sku):
@@ -3917,11 +4329,471 @@ def generate_pdf_for_receipt(grn_no, order_ref, supplier, supplier_email,
 
 #     return render_template('grn_print.html', tx=dict(tx), lines=lines)
 
+# import math
+# import os
+# import re
+# import sqlite3
+# from flask import send_file
+
+# # Ensure older databases have all expected columns on receipts
+# ensure_columns('receipts', {
+#     'grn_no': 'TEXT',
+#     'order_ref': 'TEXT',
+#     'supplier': 'TEXT',
+#     'supplier_email': 'TEXT',
+#     'po_no': 'TEXT',
+#     'condition_status': 'TEXT',
+#     'condition_notes': 'TEXT',
+#     'received_by': 'TEXT',
+#     'confirmed': 'INTEGER DEFAULT 0',
+#     'confirmed_at': 'DATETIME',
+#     'document_path': 'TEXT',
+#     'email_sent': 'INTEGER DEFAULT 0',
+#     'email_error': 'TEXT',
+# })
+
+# EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+
+
+# def _clean_str(value):
+#     if value is None or isinstance(value, (dict, list, bool)):
+#         return ''
+#     return str(value).strip()
+
+
+# def _parse_optional_int(value):
+#     if value is None or isinstance(value, bool):
+#         return None
+#     if isinstance(value, int):
+#         return value
+#     s = _clean_str(value)
+#     return int(s) if s.isdigit() else None
+
+
+# def _get_table_columns(cur, table):
+#     cur.execute(f"PRAGMA table_info({table})")
+#     return {row['name'] for row in cur.fetchall()}
+
+
+# def _resolve_location(cur, raw_location_id, raw_location):
+#     """
+#     Accepts either a numeric location_id or a location name.
+#     Returns (location_id, location_name). Raises ValueError if not found.
+#     """
+#     candidate = raw_location_id if raw_location_id not in (None, '') else raw_location
+#     if candidate in (None, ''):
+#         return None, ''
+
+#     loc_id = _parse_optional_int(candidate)
+#     if loc_id is not None:
+#         cur.execute("SELECT id, name FROM locations WHERE id = ?", (loc_id,))
+#         row = cur.fetchone()
+#         if row:
+#             return row['id'], row['name']
+
+#     loc_name = _clean_str(candidate)
+#     cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_name,))
+#     row = cur.fetchone()
+#     if row:
+#         return row['id'], row['name']
+
+#     raise ValueError(f"Location '{loc_name}' does not exist")
+
+
+# # ---------------------------------------------------------------------
+# # GET /receive — render Goods Receipt Note page
+# # ---------------------------------------------------------------------
+# @app.route('/receive', methods=['GET'])
+# def receive():
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT sku, name, unit FROM items ORDER BY name ASC")
+#         items_list = [dict(r) for r in cur.fetchall()]
+
+#         cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+#         locations_list = [dict(r) for r in cur.fetchall()]
+#     except Exception:
+#         app.logger.exception("Failed to load receive page data")
+#         items_list, locations_list = [], []
+#     finally:
+#         conn.close()
+
+#     return render_template(
+#         'receive.html',
+#         items=items_list,
+#         locations=locations_list,
+#         user=session.get('username'),
+#         receipt={'id': ''},
+#         csrf_token=generate_csrf()
+#     )
+
+
+# # ---------------------------------------------------------------------
+# # POST /api/receive — confirm the GRN: save lines, update stock,
+# # generate the PDF, email the supplier if condition is good.
+# # ---------------------------------------------------------------------
+# @app.route('/api/receive', methods=['POST'])
+# def api_receive():
+#     data = request.get_json(silent=True)
+#     if not isinstance(data, dict):
+#         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+#     supplier = _clean_str(data.get('supplier'))
+#     supplier_email = _clean_str(data.get('supplier_email'))
+#     po_ref = _clean_str(data.get('po_ref'))
+#     condition = (_clean_str(data.get('condition')) or 'good').lower()
+#     condition_notes = _clean_str(data.get('condition_notes'))
+#     confirmed_by = _clean_str(session.get('username')) or _clean_str(data.get('confirmed_by')) or 'web'
+#     raw_lines = data.get('lines')
+
+#     if not supplier:
+#         return jsonify({'status': 'error', 'message': 'Supplier name is required.'}), 400
+#     if not supplier_email or not EMAIL_RE.match(supplier_email):
+#         return jsonify({'status': 'error', 'message': 'A valid supplier email is required.'}), 400
+#     if condition not in ('good', 'damaged'):
+#         return jsonify({'status': 'error', 'message': 'Invalid receipt condition.'}), 400
+#     if not isinstance(raw_lines, list) or len(raw_lines) == 0:
+#         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
+
+#     # Step 1: Validate all lines and inspect schema on a read-only connection
+#     # BEFORE allocating sequence numbers or opening a write transaction.
+#     clean_lines = []
+#     line_errors = {}
+
+#     read_conn = get_conn()
+#     try:
+#         cur = read_conn.cursor()
+#         rl_cols = _get_table_columns(cur, 'receipt_lines')
+#         sl_cols = _get_table_columns(cur, 'stock_ledger')
+
+#         for idx, ln in enumerate(raw_lines):
+#             errs = []
+#             if not isinstance(ln, dict):
+#                 line_errors[str(idx)] = ['Invalid line item format']
+#                 continue
+
+#             sku = _clean_str(ln.get('sku') or ln.get('item_sku'))
+#             if not sku:
+#                 errs.append('SKU is required')
+
+#             raw_qty = ln.get('qty')
+#             qty = 0.0
+#             if isinstance(raw_qty, bool) or raw_qty is None:
+#                 errs.append('Quantity must be a valid number')
+#             else:
+#                 try:
+#                     qty = float(raw_qty)
+#                     if not math.isfinite(qty) or qty <= 0:
+#                         errs.append('Quantity must be greater than 0')
+#                 except (TypeError, ValueError):
+#                     errs.append('Quantity must be a valid number')
+
+#             clean_qty = int(qty) if math.isfinite(qty) and qty > 0 and qty.is_integer() else qty
+
+#             location_id = None
+#             location_name = ''
+#             raw_loc_id = ln.get('location_id')
+#             raw_loc = ln.get('location')
+#             try:
+#                 location_id, location_name = _resolve_location(cur, raw_loc_id, raw_loc)
+#             except ValueError as loc_err:
+#                 if 'location_id' in rl_cols:
+#                     errs.append(str(loc_err))
+#                 else:
+#                     location_name = _clean_str(raw_loc or raw_loc_id)
+
+#             item_row = None
+#             if sku:
+#                 cur.execute("SELECT sku, name, unit FROM items WHERE sku = ?", (sku,))
+#                 item_row = cur.fetchone()
+
+#             if errs:
+#                 line_errors[str(idx)] = errs
+#                 continue
+
+#             unit = (
+#                 _clean_str(ln.get('unit'))
+#                 or (item_row['unit'] if item_row and item_row['unit'] else 'pcs')
+#             )
+#             batch_no = _clean_str(ln.get('batch_no') or ln.get('batch_id') or ln.get('batch')) or None
+#             expiry = _clean_str(ln.get('expiry')) or None
+
+#             clean_lines.append({
+#                 'sku': sku,
+#                 'item_sku': sku,
+#                 'qty': clean_qty,
+#                 'unit': unit,
+#                 'location_id': location_id,
+#                 'location': location_name or None,
+#                 'batch_id': batch_no,
+#                 'batch_no': batch_no,
+#                 'expiry': expiry,
+#             })
+#     except Exception:
+#         app.logger.exception("Failed to validate GRN payload")
+#         return jsonify({'status': 'error', 'message': 'Failed to validate receipt lines.'}), 500
+#     finally:
+#         read_conn.close()
+
+#     if line_errors:
+#         return jsonify({
+#             'status': 'error',
+#             'message': 'Please fix the highlighted line errors.',
+#             'errors': line_errors,
+#         }), 400
+
+#     if not clean_lines:
+#         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
+
+#     # Step 2: Allocate sequence numbers on their own short connection
+#     # before opening the main write transaction (prevents "database is locked").
+#     try:
+#         grn_no = generate_grn_no()
+#         order_ref = po_ref or generate_order_ref()
+#     except sqlite3.OperationalError:
+#         app.logger.exception("Could not allocate GRN/order sequence")
+#         return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+
+#     # Step 3: Persist header, items, lines, and stock_ledger atomically.
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+
+#         receipt_no = f"RCPT-{grn_no}"
+#         cur.execute("""
+#             INSERT INTO receipts (
+#                 receipt_no, grn_no, order_ref, supplier, supplier_email, po_no,
+#                 condition_status, condition_notes, received_by,
+#                 confirmed, confirmed_at, created_at
+#             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'), datetime('now'))
+#         """, (
+#             receipt_no, grn_no, order_ref, supplier, supplier_email, po_ref,
+#             condition, condition_notes, confirmed_by
+#         ))
+#         receipt_id = cur.lastrowid
+
+#         for ln in clean_lines:
+#             # Update item on_hand FIRST (or create item if new SKU) so any
+#             # foreign key on receipt_lines/stock_ledger referencing items(sku) succeeds.
+#             cur.execute(
+#                 "UPDATE items SET on_hand = COALESCE(on_hand, 0) + ?, updated_at = datetime('now') WHERE sku = ?",
+#                 (ln['qty'], ln['sku'])
+#             )
+#             if cur.rowcount == 0:
+#                 cur.execute("""
+#                     INSERT INTO items (sku, name, unit, category, on_hand, reorder_level, created_at, updated_at)
+#                     VALUES (?, ?, ?, '', ?, NULL, datetime('now'), datetime('now'))
+#                 """, (ln['sku'], ln['sku'], ln['unit'], ln['qty']))
+
+#             # Build receipt_lines INSERT using only columns that exist in the live DB
+#             rl_data = {'receipt_id': receipt_id}
+#             if 'sku' in rl_cols:
+#                 rl_data['sku'] = ln['sku']
+#             if 'item_sku' in rl_cols:
+#                 rl_data['item_sku'] = ln['item_sku']
+#             if 'qty' in rl_cols:
+#                 rl_data['qty'] = ln['qty']
+#             if 'unit' in rl_cols:
+#                 rl_data['unit'] = ln['unit']
+#             if 'location_id' in rl_cols:
+#                 rl_data['location_id'] = ln['location_id']
+#             if 'location' in rl_cols:
+#                 rl_data['location'] = ln['location']
+#             if 'batch_no' in rl_cols:
+#                 rl_data['batch_no'] = ln['batch_no']
+#             if 'batch_id' in rl_cols:
+#                 rl_data['batch_id'] = ln['batch_id']
+#             if 'expiry' in rl_cols:
+#                 rl_data['expiry'] = ln['expiry']
+
+#             rl_cols_sql = ', '.join(rl_data.keys())
+#             rl_placeholders = ', '.join('?' for _ in rl_data)
+#             cur.execute(
+#                 f"INSERT INTO receipt_lines ({rl_cols_sql}) VALUES ({rl_placeholders})",
+#                 tuple(rl_data.values())
+#             )
+
+#             # Build stock_ledger INSERT using only columns that exist in the live DB
+#             sl_data = {}
+#             if 'sku' in sl_cols:
+#                 sl_data['sku'] = ln['sku']
+#             if 'item_sku' in sl_cols:
+#                 sl_data['item_sku'] = ln['item_sku']
+#             if 'qty' in sl_cols:
+#                 sl_data['qty'] = abs(ln['qty'])
+#             if 'txn_type' in sl_cols:
+#                 sl_data['txn_type'] = 'RECEIVE'
+#             if 'location_id' in sl_cols and ln['location_id'] is not None:
+#                 sl_data['location_id'] = ln['location_id']
+#             if 'to_location_id' in sl_cols and ln['location_id'] is not None:
+#                 sl_data['to_location_id'] = ln['location_id']
+#             if 'reference' in sl_cols:
+#                 sl_data['reference'] = grn_no
+#             if 'batch_no' in sl_cols:
+#                 sl_data['batch_no'] = ln['batch_no']
+#             if 'created_by' in sl_cols:
+#                 sl_data['created_by'] = confirmed_by
+#             if 'notes' in sl_cols:
+#                 sl_data['notes'] = f"GRN {grn_no}"
+
+#             sl_cols_list = list(sl_data.keys())
+#             sl_vals_sql = ['?' for _ in sl_cols_list]
+#             if 'when_ts' in sl_cols:
+#                 sl_cols_list.append('when_ts')
+#                 sl_vals_sql.append("datetime('now')")
+
+#             cur.execute(
+#                 f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
+#                 tuple(sl_data.values())
+#             )
+
+#         conn.commit()
+#     except Exception:
+#         conn.rollback()
+#         app.logger.exception("Failed to process GRN")
+#         return jsonify({'status': 'error', 'message': 'Failed to process GRN.'}), 500
+#     finally:
+#         conn.close()
+
+#     # Step 4: PDF generation and email happen AFTER commit & close.
+#     pdf_path = None
+#     try:
+#         pdf_path = generate_pdf_for_receipt(
+#             grn_no, order_ref, supplier, supplier_email, condition, condition_notes, clean_lines
+#         )
+#         if pdf_path:
+#             conn2 = get_conn()
+#             try:
+#                 conn2.execute("UPDATE receipts SET document_path = ? WHERE id = ?", (pdf_path, receipt_id))
+#                 conn2.commit()
+#             finally:
+#                 conn2.close()
+#     except Exception:
+#         app.logger.exception("PDF generation failed for receipt %s", receipt_id)
+
+#     emailed = False
+#     if pdf_path and condition == 'good':
+#         try:
+#             emailed = bool(send_receipt_email(supplier_email, grn_no, order_ref, pdf_path, receipt_id))
+#         except Exception:
+#             app.logger.exception("Failed to queue receipt email for %s", grn_no)
+
+#     return jsonify({
+#         'status': 'ok',
+#         'receipt_id': receipt_id,
+#         'grn_no': grn_no,
+#         'order_ref': order_ref,
+#         'condition': condition,
+#         'pdf_generated': bool(pdf_path),
+#         'email_queued': emailed,
+#     }), 200
+
+
+# # ---------------------------------------------------------------------
+# # GET /receive/<id>/pdf — download the stored PDF
+# # ---------------------------------------------------------------------
+# @app.route('/receive/<int:receipt_id>/pdf')
+# def download_receipt_pdf(receipt_id):
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT document_path, grn_no FROM receipts WHERE id = ?", (receipt_id,))
+#         row = cur.fetchone()
+#     finally:
+#         conn.close()
+
+#     if not row or not row['document_path'] or not os.path.isfile(row['document_path']):
+#         abort(404)
+
+#     return send_file(
+#         row['document_path'],
+#         as_attachment=False,
+#         download_name=f"{row['grn_no'] or receipt_id}.pdf"
+#     )
+
+
+# # ---------------------------------------------------------------------
+# # GET /receipt/<grn_no> — printable HTML view
+# # ---------------------------------------------------------------------
+# @app.route('/receipt/<string:grn_no>')
+# def print_receipt(grn_no):
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT * FROM receipts WHERE grn_no = ?", (grn_no,))
+#         tx = cur.fetchone()
+#         if not tx:
+#             abort(404)
+
+#         rl_cols = _get_table_columns(cur, 'receipt_lines')
+
+#         if 'item_sku' in rl_cols and 'sku' in rl_cols:
+#             sku_expr = "COALESCE(NULLIF(rl.item_sku, ''), rl.sku)"
+#         elif 'item_sku' in rl_cols:
+#             sku_expr = "rl.item_sku"
+#         else:
+#             sku_expr = "rl.sku"
+
+#         unit_expr = (
+#             "COALESCE(NULLIF(rl.unit, ''), i.unit, 'pcs')"
+#             if 'unit' in rl_cols
+#             else "COALESCE(i.unit, 'pcs')"
+#         )
+
+#         if 'batch_no' in rl_cols and 'batch_id' in rl_cols:
+#             batch_expr = "COALESCE(NULLIF(rl.batch_no, ''), rl.batch_id, '')"
+#         elif 'batch_no' in rl_cols:
+#             batch_expr = "COALESCE(rl.batch_no, '')"
+#         elif 'batch_id' in rl_cols:
+#             batch_expr = "COALESCE(rl.batch_id, '')"
+#         else:
+#             batch_expr = "''"
+
+#         expiry_expr = "COALESCE(rl.expiry, '')" if 'expiry' in rl_cols else "''"
+
+#         joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
+#         if 'location_id' in rl_cols:
+#             loc_cols = _get_table_columns(cur, 'locations')
+#             joins.append("LEFT JOIN locations l ON l.id = rl.location_id")
+#             if 'location' in rl_cols:
+#                 loc_expr = "COALESCE(NULLIF(l.name, ''), rl.location, '')"
+#             elif 'code' in loc_cols:
+#                 loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+#             else:
+#                 loc_expr = "COALESCE(l.name, '')"
+#         elif 'location' in rl_cols:
+#             loc_expr = "COALESCE(rl.location, '')"
+#         else:
+#             loc_expr = "''"
+
+#         cur.execute(f"""
+#             SELECT {sku_expr} AS sku,
+#                    COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
+#                    rl.qty,
+#                    {unit_expr} AS unit,
+#                    {loc_expr} AS location,
+#                    {batch_expr} AS batch_id,
+#                    {expiry_expr} AS expiry
+#             FROM receipt_lines rl
+#             {' '.join(joins)}
+#             WHERE rl.receipt_id = ?
+#         """, (tx['id'],))
+#         lines = [dict(r) for r in cur.fetchall()]
+#     finally:
+#         conn.close()
+
+#     return render_template('grn_print.html', tx=dict(tx), lines=lines)
+
+
+
+
 import math
 import os
 import re
 import sqlite3
-from flask import send_file
+from datetime import datetime
+from flask import abort, jsonify, render_template, request, send_file, session
 
 # Ensure older databases have all expected columns on receipts
 ensure_columns('receipts', {
@@ -3941,6 +4813,9 @@ ensure_columns('receipts', {
 })
 
 EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+SAFE_FILENAME_RE = re.compile(r'[^A-Za-z0-9_.-]+')
+SKU_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 
 
 def _clean_str(value):
@@ -3955,7 +4830,12 @@ def _parse_optional_int(value):
     if isinstance(value, int):
         return value
     s = _clean_str(value)
-    return int(s) if s.isdigit() else None
+    return int(s) if (s.isascii() and s.isdigit()) else None
+
+
+def _normalize_qty(val):
+    rounded = round(float(val), 4)
+    return int(rounded) if rounded.is_integer() else rounded
 
 
 def _get_table_columns(cur, table):
@@ -3965,11 +4845,14 @@ def _get_table_columns(cur, table):
 
 def _resolve_location(cur, raw_location_id, raw_location):
     """
-    Accepts either a numeric location_id or a location name.
-    Returns (location_id, location_name). Raises ValueError if not found.
+    Accepts either a numeric location_id, a location name, or a location code.
+    Returns (location_id, location_name). Raises ValueError if not found or invalid.
     """
-    candidate = raw_location_id if raw_location_id not in (None, '') else raw_location
-    if candidate in (None, ''):
+    if isinstance(raw_location_id, bool) or isinstance(raw_location, bool):
+        raise ValueError("Invalid location value")
+
+    candidate = raw_location_id if _clean_str(raw_location_id) != '' else raw_location
+    if candidate is None or _clean_str(candidate) == '':
         return None, ''
 
     loc_id = _parse_optional_int(candidate)
@@ -3979,13 +4862,20 @@ def _resolve_location(cur, raw_location_id, raw_location):
         if row:
             return row['id'], row['name']
 
-    loc_name = _clean_str(candidate)
-    cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_name,))
+    loc_text = _clean_str(candidate)
+    loc_cols = _get_table_columns(cur, 'locations')
+    if 'code' in loc_cols:
+        cur.execute(
+            "SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)",
+            (loc_text, loc_text)
+        )
+    else:
+        cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_text,))
     row = cur.fetchone()
     if row:
         return row['id'], row['name']
 
-    raise ValueError(f"Location '{loc_name}' does not exist")
+    raise ValueError(f"Location '{loc_text}' does not exist")
 
 
 # ---------------------------------------------------------------------
@@ -3996,10 +4886,12 @@ def receive():
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT sku, name, unit FROM items ORDER BY name ASC")
+        cur.execute("SELECT sku, name, unit FROM items ORDER BY LOWER(name) ASC, LOWER(sku) ASC")
         items_list = [dict(r) for r in cur.fetchall()]
 
-        cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+        loc_cols = _get_table_columns(cur, 'locations')
+        code_sel = "code," if 'code' in loc_cols else "'' AS code,"
+        cur.execute(f"SELECT id, {code_sel} name FROM locations ORDER BY LOWER(name) ASC")
         locations_list = [dict(r) for r in cur.fetchall()]
     except Exception:
         app.logger.exception("Failed to load receive page data")
@@ -4062,22 +4954,32 @@ def api_receive():
                 continue
 
             sku = _clean_str(ln.get('sku') or ln.get('item_sku'))
+            item_row = None
             if not sku:
                 errs.append('SKU is required')
+            else:
+                cur.execute("SELECT sku, name, unit FROM items WHERE LOWER(sku) = LOWER(?)", (sku,))
+                item_row = cur.fetchone()
+                if item_row:
+                    sku = item_row['sku']  # canonical DB casing
+                elif not SKU_RE.match(sku) or sku.lower() == 'adjust':
+                    errs.append('SKU may only contain letters, numbers, hyphens, and underscores')
 
             raw_qty = ln.get('qty')
-            qty = 0.0
-            if isinstance(raw_qty, bool) or raw_qty is None:
+            clean_qty = 0
+            if isinstance(raw_qty, bool) or raw_qty is None or _clean_str(raw_qty) == '':
                 errs.append('Quantity must be a valid number')
             else:
                 try:
                     qty = float(raw_qty)
                     if not math.isfinite(qty) or qty <= 0:
                         errs.append('Quantity must be greater than 0')
+                    else:
+                        clean_qty = _normalize_qty(qty)
+                        if clean_qty <= 0:
+                            errs.append('Quantity must be greater than 0')
                 except (TypeError, ValueError):
                     errs.append('Quantity must be a valid number')
-
-            clean_qty = int(qty) if math.isfinite(qty) and qty > 0 and qty.is_integer() else qty
 
             location_id = None
             location_name = ''
@@ -4091,10 +4993,15 @@ def api_receive():
                 else:
                     location_name = _clean_str(raw_loc or raw_loc_id)
 
-            item_row = None
-            if sku:
-                cur.execute("SELECT sku, name, unit FROM items WHERE sku = ?", (sku,))
-                item_row = cur.fetchone()
+            expiry = _clean_str(ln.get('expiry')) or None
+            if expiry:
+                if not ISO_DATE_RE.match(expiry):
+                    errs.append('Expiry date must use YYYY-MM-DD format')
+                else:
+                    try:
+                        datetime.strptime(expiry, '%Y-%m-%d')
+                    except ValueError:
+                        errs.append('Expiry date is not a valid calendar date')
 
             if errs:
                 line_errors[str(idx)] = errs
@@ -4105,7 +5012,6 @@ def api_receive():
                 or (item_row['unit'] if item_row and item_row['unit'] else 'pcs')
             )
             batch_no = _clean_str(ln.get('batch_no') or ln.get('batch_id') or ln.get('batch')) or None
-            expiry = _clean_str(ln.get('expiry')) or None
 
             clean_lines.append({
                 'sku': sku,
@@ -4212,6 +5118,8 @@ def api_receive():
                 sl_data['qty'] = abs(ln['qty'])
             if 'txn_type' in sl_cols:
                 sl_data['txn_type'] = 'RECEIVE'
+            if 'movement_type' in sl_cols:
+                sl_data['movement_type'] = 'RECEIVE'
             if 'location_id' in sl_cols and ln['location_id'] is not None:
                 sl_data['location_id'] = ln['location_id']
             if 'to_location_id' in sl_cols and ln['location_id'] is not None:
@@ -4220,6 +5128,8 @@ def api_receive():
                 sl_data['reference'] = grn_no
             if 'batch_no' in sl_cols:
                 sl_data['batch_no'] = ln['batch_no']
+            if 'batch_id' in sl_cols:
+                sl_data['batch_id'] = ln['batch_id']
             if 'created_by' in sl_cols:
                 sl_data['created_by'] = confirmed_by
             if 'notes' in sl_cols:
@@ -4230,6 +5140,9 @@ def api_receive():
             if 'when_ts' in sl_cols:
                 sl_cols_list.append('when_ts')
                 sl_vals_sql.append("datetime('now')")
+            if 'created_at' in sl_cols:
+                sl_cols_list.append('created_at')
+                sl_vals_sql.append("datetime('now')")
 
             cur.execute(
                 f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
@@ -4237,6 +5150,14 @@ def api_receive():
             )
 
         conn.commit()
+    except sqlite3.OperationalError:
+        conn.rollback()
+        app.logger.exception("Database busy while processing GRN")
+        return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        app.logger.exception("Integrity error while processing GRN %s", grn_no)
+        return jsonify({'status': 'error', 'message': 'Duplicate receipt reference or constraint conflict. Please retry.'}), 409
     except Exception:
         conn.rollback()
         app.logger.exception("Failed to process GRN")
@@ -4264,8 +5185,19 @@ def api_receive():
     if pdf_path and condition == 'good':
         try:
             emailed = bool(send_receipt_email(supplier_email, grn_no, order_ref, pdf_path, receipt_id))
-        except Exception:
+        except Exception as err:
             app.logger.exception("Failed to queue receipt email for %s", grn_no)
+            conn3 = get_conn()
+            try:
+                conn3.execute(
+                    "UPDATE receipts SET email_error = ? WHERE id = ?",
+                    (str(err)[:500], receipt_id)
+                )
+                conn3.commit()
+            except Exception:
+                app.logger.exception("Failed to record email_error for receipt %s", receipt_id)
+            finally:
+                conn3.close()
 
     return jsonify({
         'status': 'ok',
@@ -4291,13 +5223,19 @@ def download_receipt_pdf(receipt_id):
     finally:
         conn.close()
 
-    if not row or not row['document_path'] or not os.path.isfile(row['document_path']):
+    if not row or not row['document_path']:
         abort(404)
 
+    real_path = os.path.realpath(row['document_path'])
+    if not real_path.lower().endswith('.pdf') or not os.path.isfile(real_path):
+        abort(404)
+
+    safe_name = SAFE_FILENAME_RE.sub('_', str(row['grn_no'] or receipt_id))
     return send_file(
-        row['document_path'],
+        real_path,
+        mimetype='application/pdf',
         as_attachment=False,
-        download_name=f"{row['grn_no'] or receipt_id}.pdf"
+        download_name=f"{safe_name}.pdf"
     )
 
 
@@ -4306,73 +5244,94 @@ def download_receipt_pdf(receipt_id):
 # ---------------------------------------------------------------------
 @app.route('/receipt/<string:grn_no>')
 def print_receipt(grn_no):
+    grn_no = _clean_str(grn_no)
+    if not grn_no:
+        abort(404)
+
+    tx = None
+    lines = []
+    db_failed = False
+
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM receipts WHERE grn_no = ?", (grn_no,))
-        tx = cur.fetchone()
-        if not tx:
-            abort(404)
+        cur.execute("SELECT * FROM receipts WHERE LOWER(grn_no) = LOWER(?)", (grn_no,))
+        tx_row = cur.fetchone()
+        if tx_row:
+            tx = dict(tx_row)
+            rl_cols = _get_table_columns(cur, 'receipt_lines')
 
-        rl_cols = _get_table_columns(cur, 'receipt_lines')
-
-        if 'item_sku' in rl_cols and 'sku' in rl_cols:
-            sku_expr = "COALESCE(NULLIF(rl.item_sku, ''), rl.sku)"
-        elif 'item_sku' in rl_cols:
-            sku_expr = "rl.item_sku"
-        else:
-            sku_expr = "rl.sku"
-
-        unit_expr = (
-            "COALESCE(NULLIF(rl.unit, ''), i.unit, 'pcs')"
-            if 'unit' in rl_cols
-            else "COALESCE(i.unit, 'pcs')"
-        )
-
-        if 'batch_no' in rl_cols and 'batch_id' in rl_cols:
-            batch_expr = "COALESCE(NULLIF(rl.batch_no, ''), rl.batch_id, '')"
-        elif 'batch_no' in rl_cols:
-            batch_expr = "COALESCE(rl.batch_no, '')"
-        elif 'batch_id' in rl_cols:
-            batch_expr = "COALESCE(rl.batch_id, '')"
-        else:
-            batch_expr = "''"
-
-        expiry_expr = "COALESCE(rl.expiry, '')" if 'expiry' in rl_cols else "''"
-
-        joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
-        if 'location_id' in rl_cols:
-            loc_cols = _get_table_columns(cur, 'locations')
-            joins.append("LEFT JOIN locations l ON l.id = rl.location_id")
-            if 'location' in rl_cols:
-                loc_expr = "COALESCE(NULLIF(l.name, ''), rl.location, '')"
-            elif 'code' in loc_cols:
-                loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+            if 'item_sku' in rl_cols and 'sku' in rl_cols:
+                sku_expr = "COALESCE(NULLIF(rl.item_sku, ''), rl.sku)"
+            elif 'item_sku' in rl_cols:
+                sku_expr = "rl.item_sku"
             else:
-                loc_expr = "COALESCE(l.name, '')"
-        elif 'location' in rl_cols:
-            loc_expr = "COALESCE(rl.location, '')"
-        else:
-            loc_expr = "''"
+                sku_expr = "rl.sku"
 
-        cur.execute(f"""
-            SELECT {sku_expr} AS sku,
-                   COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
-                   rl.qty,
-                   {unit_expr} AS unit,
-                   {loc_expr} AS location,
-                   {batch_expr} AS batch_id,
-                   {expiry_expr} AS expiry
-            FROM receipt_lines rl
-            {' '.join(joins)}
-            WHERE rl.receipt_id = ?
-        """, (tx['id'],))
-        lines = [dict(r) for r in cur.fetchall()]
+            unit_expr = (
+                "COALESCE(NULLIF(rl.unit, ''), i.unit, 'pcs')"
+                if 'unit' in rl_cols
+                else "COALESCE(i.unit, 'pcs')"
+            )
+
+            if 'batch_no' in rl_cols and 'batch_id' in rl_cols:
+                batch_expr = "COALESCE(NULLIF(rl.batch_no, ''), rl.batch_id, '')"
+            elif 'batch_no' in rl_cols:
+                batch_expr = "COALESCE(rl.batch_no, '')"
+            elif 'batch_id' in rl_cols:
+                batch_expr = "COALESCE(rl.batch_id, '')"
+            else:
+                batch_expr = "''"
+
+            expiry_expr = "COALESCE(rl.expiry, '')" if 'expiry' in rl_cols else "''"
+
+            joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
+            if 'location_id' in rl_cols:
+                loc_cols = _get_table_columns(cur, 'locations')
+                joins.append("LEFT JOIN locations l ON l.id = rl.location_id")
+                if 'location' in rl_cols:
+                    loc_expr = "COALESCE(NULLIF(l.name, ''), rl.location, '')"
+                elif 'code' in loc_cols:
+                    loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+                else:
+                    loc_expr = "COALESCE(l.name, '')"
+            elif 'location' in rl_cols:
+                loc_expr = "COALESCE(rl.location, '')"
+            else:
+                loc_expr = "''"
+
+            cur.execute(f"""
+                SELECT {sku_expr} AS sku,
+                       COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
+                       rl.qty,
+                       {unit_expr} AS unit,
+                       {loc_expr} AS location,
+                       {batch_expr} AS batch_id,
+                       {expiry_expr} AS expiry
+                FROM receipt_lines rl
+                {' '.join(joins)}
+                WHERE rl.receipt_id = ?
+            """, (tx['id'],))
+
+            for r in cur.fetchall():
+                d = dict(r)
+                try:
+                    d['qty'] = _normalize_qty(d['qty'] or 0)
+                except (TypeError, ValueError):
+                    pass
+                lines.append(d)
+    except Exception:
+        db_failed = True
+        app.logger.exception("Failed to load receipt %s for printing", grn_no)
     finally:
         conn.close()
 
-    return render_template('grn_print.html', tx=dict(tx), lines=lines)
+    if db_failed:
+        abort(500)
+    if not tx:
+        abort(404)
 
+    return render_template('grn_print.html', tx=tx, lines=lines)
 # import os
 # from datetime import datetime, timezone
 
@@ -4723,6 +5682,746 @@ def print_receipt(grn_no):
 # -------------------------------------------------------------------
 # Issue goods / Delivery Note — auto delivery/order no + PDF + optional email
 # -------------------------------------------------------------------
+# import math
+# import os
+# import re
+# import sqlite3
+# from datetime import datetime, timezone
+# from flask import abort, jsonify, render_template, request, send_file, session
+# from reportlab.lib import colors
+# from reportlab.lib.pagesizes import A4
+# from reportlab.pdfgen import canvas
+
+# # Policy flags for /api/issue
+# ALLOW_UNKNOWN_SKU = False      # Set True if you want missing SKUs auto-created
+# ALLOW_NEGATIVE_STOCK = True    # Set False to block issuing more than items.on_hand
+
+# # -------------------------------------------------------------------
+# # Shared helpers (keep only ONE copy in app.py if already added for /receive)
+# # -------------------------------------------------------------------
+# EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+
+
+# def _clean_str(value):
+#     if value is None or isinstance(value, (dict, list, bool)):
+#         return ''
+#     return str(value).strip()
+
+
+# def _parse_optional_int(value):
+#     if value is None or isinstance(value, bool):
+#         return None
+#     if isinstance(value, int):
+#         return value
+#     s = _clean_str(value)
+#     return int(s) if s.isdigit() else None
+
+
+# def _get_table_columns(cur, table):
+#     cur.execute(f"PRAGMA table_info({table})")
+#     return {row['name'] for row in cur.fetchall()}
+
+
+# def _resolve_location(cur, raw_location_id, raw_location):
+#     """
+#     Accepts either a numeric location_id or a location name.
+#     Returns (location_id, location_name). Raises ValueError if not found.
+#     """
+#     candidate = raw_location_id if raw_location_id not in (None, '') else raw_location
+#     if candidate in (None, ''):
+#         return None, ''
+
+#     loc_id = _parse_optional_int(candidate)
+#     if loc_id is not None:
+#         cur.execute("SELECT id, name FROM locations WHERE id = ?", (loc_id,))
+#         row = cur.fetchone()
+#         if row:
+#             return row['id'], row['name']
+
+#     loc_name = _clean_str(candidate)
+#     cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_name,))
+#     row = cur.fetchone()
+#     if row:
+#         return row['id'], row['name']
+
+#     raise ValueError(f"Location '{loc_name}' does not exist")
+
+
+# def _fmt_qty(val):
+#     try:
+#         num = float(val or 0)
+#         return str(int(num)) if num.is_integer() else f"{num:g}"
+#     except (TypeError, ValueError):
+#         return str(val or '0')
+
+
+# def _fit_text(c, text, font_name, font_size, max_width):
+#     text = str(text or '')
+#     if c.stringWidth(text, font_name, font_size) <= max_width:
+#         return text
+#     ellipsis = '...'
+#     while text and c.stringWidth(text + ellipsis, font_name, font_size) > max_width:
+#         text = text[:-1]
+#     return text + ellipsis
+
+
+# def _get_docs_dir():
+#     folder = globals().get('UPLOAD_DIR') or os.path.join(
+#         os.path.dirname(os.path.abspath(__file__)), 'generated_docs'
+#     )
+#     os.makedirs(folder, exist_ok=True)
+#     return folder
+
+
+# # -------------------------------------------------------------------
+# # Drivers & Vehicles API
+# # -------------------------------------------------------------------
+# @app.route('/api/drivers', methods=['GET'])
+# def api_list_drivers():
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT id, name, phone, license_no FROM drivers ORDER BY name ASC")
+#         return jsonify({'status': 'ok', 'drivers': [dict(r) for r in cur.fetchall()]})
+#     except Exception:
+#         app.logger.exception("Failed to list drivers")
+#         return jsonify({'status': 'error', 'message': 'Failed to load drivers.'}), 500
+#     finally:
+#         conn.close()
+
+
+# @app.route('/api/drivers', methods=['POST'])
+# def api_create_driver():
+#     data = request.get_json(silent=True)
+#     if not isinstance(data, dict):
+#         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+#     name = _clean_str(data.get('name'))
+#     phone = _clean_str(data.get('phone'))
+#     license_no = _clean_str(data.get('license_no'))
+
+#     if not name:
+#         return jsonify({'status': 'error', 'message': 'Driver name is required.'}), 400
+
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute(
+#             "INSERT INTO drivers (name, phone, license_no, created_at) VALUES (?, ?, ?, datetime('now'))",
+#             (name, phone, license_no)
+#         )
+#         conn.commit()
+#         return jsonify({
+#             'status': 'ok',
+#             'driver': {
+#                 'id': cur.lastrowid,
+#                 'name': name,
+#                 'phone': phone,
+#                 'license_no': license_no,
+#             }
+#         }), 201
+#     except sqlite3.IntegrityError:
+#         conn.rollback()
+#         return jsonify({'status': 'error', 'message': 'Driver already exists or violates a constraint.'}), 400
+#     except Exception:
+#         conn.rollback()
+#         app.logger.exception("Failed to create driver")
+#         return jsonify({'status': 'error', 'message': 'Failed to create driver.'}), 500
+#     finally:
+#         conn.close()
+
+
+# @app.route('/api/vehicles', methods=['GET'])
+# def api_list_vehicles():
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT id, reg_no, make_model, capacity FROM vehicles ORDER BY reg_no ASC")
+#         return jsonify({'status': 'ok', 'vehicles': [dict(r) for r in cur.fetchall()]})
+#     except Exception:
+#         app.logger.exception("Failed to list vehicles")
+#         return jsonify({'status': 'error', 'message': 'Failed to load vehicles.'}), 500
+#     finally:
+#         conn.close()
+
+
+# @app.route('/api/vehicles', methods=['POST'])
+# def api_create_vehicle():
+#     data = request.get_json(silent=True)
+#     if not isinstance(data, dict):
+#         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+#     reg_no = _clean_str(data.get('reg_no'))
+#     make_model = _clean_str(data.get('make_model'))
+#     capacity = _clean_str(data.get('capacity'))
+
+#     if not reg_no:
+#         return jsonify({'status': 'error', 'message': 'Vehicle registration number is required.'}), 400
+
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT 1 FROM vehicles WHERE LOWER(reg_no) = LOWER(?)", (reg_no,))
+#         if cur.fetchone():
+#             return jsonify({'status': 'error', 'message': 'Vehicle already registered.'}), 400
+
+#         cur.execute(
+#             "INSERT INTO vehicles (reg_no, make_model, capacity, created_at) VALUES (?, ?, ?, datetime('now'))",
+#             (reg_no, make_model, capacity)
+#         )
+#         conn.commit()
+#         return jsonify({
+#             'status': 'ok',
+#             'vehicle': {
+#                 'id': cur.lastrowid,
+#                 'reg_no': reg_no,
+#                 'make_model': make_model,
+#                 'capacity': capacity,
+#             }
+#         }), 201
+#     except sqlite3.IntegrityError:
+#         conn.rollback()
+#         return jsonify({'status': 'error', 'message': 'Vehicle already registered.'}), 400
+#     except Exception:
+#         conn.rollback()
+#         app.logger.exception("Failed to create vehicle")
+#         return jsonify({'status': 'error', 'message': 'Failed to create vehicle.'}), 500
+#     finally:
+#         conn.close()
+
+
+# # -------------------------------------------------------------------
+# # Delivery Note PDF generator
+# # -------------------------------------------------------------------
+# def generate_pdf_for_delivery(
+#     delivery_no, order_ref, recipient, recipient_phone, recipient_email,
+#     address, driver_name, driver_phone, vehicle_reg, remarks, lines,
+#     prepared_by='web'
+# ):
+#     docs_dir = _get_docs_dir()
+#     safe_no = re.sub(r'[^A-Za-z0-9._-]+', '_', str(delivery_no or 'delivery'))
+#     pdf_path = os.path.join(docs_dir, f"{safe_no}.pdf")
+
+#     c = canvas.Canvas(pdf_path, pagesize=A4)
+#     width, height = A4
+#     left = 40
+#     right = width - 40
+#     now_str = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+
+#     def draw_header():
+#         c.setFont("Helvetica-Bold", 15)
+#         c.drawString(left, height - 48, "Busia County Warehouse")
+#         c.setFont("Helvetica", 10)
+#         c.drawString(left, height - 66, f"Delivery Note: {delivery_no or ''}")
+#         c.drawString(left, height - 80, f"Order / PO Ref: {order_ref or ''}")
+
+#         c.setFont("Helvetica", 9)
+#         c.drawRightString(right, height - 48, f"Date: {now_str}")
+#         c.drawRightString(right, height - 62, _fit_text(c, f"Recipient: {recipient or ''}", "Helvetica", 9, 250))
+#         if recipient_phone:
+#             c.drawRightString(right, height - 75, _fit_text(c, f"Phone: {recipient_phone}", "Helvetica", 9, 250))
+#         if recipient_email:
+#             c.drawRightString(right, height - 88, _fit_text(c, f"Email: {recipient_email}", "Helvetica", 9, 250))
+#         if address:
+#             c.drawRightString(right, height - 101, _fit_text(c, f"Address: {address}", "Helvetica", 9, 250))
+
+#         c.setStrokeColor(colors.HexColor("#cccccc"))
+#         c.line(left, height - 116, right, height - 116)
+
+#     def draw_table_header(y_pos):
+#         c.setFillColor(colors.HexColor("#f2f2f2"))
+#         c.rect(left, y_pos - 6, right - left, 20, stroke=0, fill=1)
+#         c.setFillColor(colors.black)
+#         c.setFont("Helvetica-Bold", 9)
+#         c.drawString(left + 4, y_pos, "SKU")
+#         c.drawString(130, y_pos, "Description")
+#         c.drawString(308, y_pos, "Batch")
+#         c.drawRightString(442, y_pos, "Qty")
+#         c.drawString(456, y_pos, "Location")
+#         c.setStrokeColor(colors.HexColor("#999999"))
+#         c.line(left, y_pos - 6, right, y_pos - 6)
+#         return y_pos - 22
+
+#     draw_header()
+#     y = draw_table_header(height - 140)
+#     c.setStrokeColor(colors.HexColor("#e5e5e5"))
+
+#     for ln in (lines or []):
+#         if y < 120:
+#             c.showPage()
+#             draw_header()
+#             y = draw_table_header(height - 140)
+#             c.setStrokeColor(colors.HexColor("#e5e5e5"))
+
+#         sku = ln.get('item_sku') or ln.get('sku') or ''
+#         name = ln.get('name') or sku
+#         batch = ln.get('batch_no') or ln.get('batch_id') or '—'
+#         qty_display = f"{_fmt_qty(ln.get('qty'))} {ln.get('unit') or ''}".strip()
+#         location = ln.get('location') or '—'
+
+#         c.setFont("Helvetica", 8.5)
+#         c.setFillColor(colors.black)
+#         c.drawString(left + 4, y, _fit_text(c, sku, "Helvetica", 8.5, 82))
+#         c.drawString(130, y, _fit_text(c, name, "Helvetica", 8.5, 172))
+#         c.drawString(308, y, _fit_text(c, batch, "Helvetica", 8.5, 76))
+#         c.drawRightString(442, y, _fit_text(c, qty_display, "Helvetica", 8.5, 58))
+#         c.drawString(456, y, _fit_text(c, location, "Helvetica", 8.5, right - 456))
+#         c.line(left, y - 6, right, y - 6)
+#         y -= 18
+
+#     y -= 16
+#     if y < 110:
+#         c.showPage()
+#         y = height - 60
+
+#     c.setFont("Helvetica", 9)
+#     driver_display = driver_name or '—'
+#     if driver_name and driver_phone:
+#         driver_display = f"{driver_name} ({driver_phone})"
+#     elif not driver_name and driver_phone:
+#         driver_display = driver_phone
+
+#     c.drawString(left, y, _fit_text(c, f"Driver: {driver_display}", "Helvetica", 9, 250))
+#     c.drawString(300, y, _fit_text(c, f"Vehicle: {vehicle_reg or '—'}", "Helvetica", 9, right - 300))
+#     y -= 18
+
+#     if remarks:
+#         c.drawString(left, y, _fit_text(c, f"Remarks: {remarks}", "Helvetica", 9, right - left))
+#         y -= 18
+
+#     c.drawString(left, y, f"Prepared by: {prepared_by or 'web'}")
+#     y -= 30
+#     c.drawString(left, y, "Recipient signature: __________________________     Date: _________________")
+
+#     c.save()
+#     return pdf_path
+
+
+# # -------------------------------------------------------------------
+# # Issue goods / Delivery Note routes
+# # -------------------------------------------------------------------
+# @app.route('/issue', methods=['GET'])
+# def issue():
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT sku, name, unit FROM items ORDER BY name ASC")
+#         items_list = [dict(r) for r in cur.fetchall()]
+#         cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+#         locations_list = [dict(r) for r in cur.fetchall()]
+#         cur.execute("SELECT id, name, phone, license_no FROM drivers ORDER BY name ASC")
+#         drivers_list = [dict(r) for r in cur.fetchall()]
+#         cur.execute("SELECT id, reg_no, make_model, capacity FROM vehicles ORDER BY reg_no ASC")
+#         vehicles_list = [dict(r) for r in cur.fetchall()]
+#     except Exception:
+#         app.logger.exception("Failed to load issue page data")
+#         items_list, locations_list, drivers_list, vehicles_list = [], [], [], []
+#     finally:
+#         conn.close()
+
+#     return render_template(
+#         'issue.html',
+#         items=items_list,
+#         locations=locations_list,
+#         drivers=drivers_list,
+#         vehicles=vehicles_list,
+#         user=session.get('username'),
+#         csrf_token=generate_csrf()
+#     )
+
+
+# @app.route('/api/issue', methods=['POST'])
+# def api_issue():
+#     """
+#     Confirms a delivery note (issue):
+#       1. Validates recipient, email, and every submitted line (indexed 400 errors).
+#       2. Resolves locations, real item names/units, drivers, and vehicles.
+#       3. Allocates sequence numbers outside the write transaction to avoid DB locks.
+#       4. Saves deliveries, items, delivery_lines, and stock_ledger atomically.
+#       5. Generates PDF and queues email AFTER commit & close.
+#     """
+#     data = request.get_json(silent=True)
+#     if not isinstance(data, dict):
+#         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+#     recipient = _clean_str(data.get('recipient'))
+#     recipient_phone = _clean_str(data.get('recipient_phone'))
+#     recipient_email = _clean_str(data.get('recipient_email'))
+#     address = _clean_str(data.get('address'))
+#     remarks = _clean_str(data.get('remarks'))
+#     order_ref_in = _clean_str(data.get('order_ref'))
+
+#     driver_id = _parse_optional_int(data.get('driver_id'))
+#     vehicle_id = _parse_optional_int(data.get('vehicle_id'))
+#     driver_name = _clean_str(data.get('driver_name'))
+#     driver_phone = _clean_str(data.get('driver_phone'))
+#     vehicle_reg = _clean_str(data.get('vehicle_reg'))
+#     raw_lines = data.get('lines')
+#     username = _clean_str(session.get('username')) or 'web'
+
+#     if not recipient:
+#         return jsonify({'status': 'error', 'message': 'Recipient name is required.'}), 400
+#     if recipient_email and not EMAIL_RE.match(recipient_email):
+#         return jsonify({'status': 'error', 'message': 'Please enter a valid recipient email address.'}), 400
+#     if not isinstance(raw_lines, list) or len(raw_lines) == 0:
+#         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
+
+#     # Step 1: Validate lines & inspect live schema on a read-only connection
+#     normalized_lines = []
+#     line_errors = {}
+#     requested_by_sku = {}
+
+#     read_conn = get_conn()
+#     try:
+#         cur = read_conn.cursor()
+#         dl_cols = _get_table_columns(cur, 'delivery_lines')
+#         sl_cols = _get_table_columns(cur, 'stock_ledger')
+
+#         for idx, ln in enumerate(raw_lines):
+#             errs = []
+#             if not isinstance(ln, dict):
+#                 line_errors[str(idx)] = ['Invalid line item format']
+#                 continue
+
+#             item_sku = _clean_str(ln.get('item_sku') or ln.get('sku'))
+#             if not item_sku:
+#                 errs.append('SKU is required')
+
+#             raw_qty = ln.get('qty')
+#             qty = 0.0
+#             if isinstance(raw_qty, bool) or raw_qty is None:
+#                 errs.append('Quantity must be a valid number')
+#             else:
+#                 try:
+#                     qty = float(raw_qty)
+#                     if not math.isfinite(qty) or qty <= 0:
+#                         errs.append('Quantity must be greater than 0')
+#                 except (TypeError, ValueError):
+#                     errs.append('Quantity must be a valid number')
+
+#             clean_qty = int(qty) if math.isfinite(qty) and qty > 0 and qty.is_integer() else qty
+
+#             location_id = None
+#             location_name = ''
+#             raw_loc_id = ln.get('location_id')
+#             raw_loc = ln.get('location')
+#             try:
+#                 location_id, location_name = _resolve_location(cur, raw_loc_id, raw_loc)
+#             except ValueError as loc_err:
+#                 if 'location_id' in dl_cols:
+#                     errs.append(str(loc_err))
+#                 else:
+#                     location_name = _clean_str(raw_loc or raw_loc_id)
+
+#             item_row = None
+#             if item_sku:
+#                 cur.execute("SELECT sku, name, unit, on_hand FROM items WHERE sku = ?", (item_sku,))
+#                 item_row = cur.fetchone()
+#                 if not item_row and not ALLOW_UNKNOWN_SKU:
+#                     errs.append(f"SKU '{item_sku}' was not found in inventory")
+
+#             if item_row and not errs and not ALLOW_NEGATIVE_STOCK:
+#                 available = float(item_row['on_hand'] or 0)
+#                 cumulative = requested_by_sku.get(item_sku, 0.0) + float(clean_qty)
+#                 if cumulative > available:
+#                     avail_disp = int(available) if available.is_integer() else available
+#                     errs.append(f"Insufficient stock for {item_sku} (available: {avail_disp})")
+
+#             if errs:
+#                 line_errors[str(idx)] = errs
+#                 continue
+
+#             requested_by_sku[item_sku] = requested_by_sku.get(item_sku, 0.0) + float(clean_qty)
+#             unit = (
+#                 _clean_str(ln.get('unit'))
+#                 or (item_row['unit'] if item_row and item_row['unit'] else 'pcs')
+#             )
+#             item_name = (item_row['name'] if item_row and item_row['name'] else item_sku)
+#             batch_no = _clean_str(ln.get('batch_no') or ln.get('batch_id') or ln.get('batch')) or None
+#             expiry = _clean_str(ln.get('expiry')) or None
+#             line_notes = _clean_str(ln.get('line_notes') or ln.get('notes')) or None
+
+#             normalized_lines.append({
+#                 'item_sku': item_sku,
+#                 'sku': item_sku,
+#                 'name': item_name,
+#                 'qty': clean_qty,
+#                 'unit': unit,
+#                 'location_id': location_id,
+#                 'location': location_name or None,
+#                 'batch_no': batch_no,
+#                 'batch_id': batch_no,
+#                 'expiry': expiry,
+#                 'line_notes': line_notes,
+#             })
+
+#         # Resolve driver & vehicle on read connection (clear missing IDs to avoid FK errors)
+#         if driver_id is not None:
+#             cur.execute("SELECT name, phone FROM drivers WHERE id = ?", (driver_id,))
+#             d = cur.fetchone()
+#             if d:
+#                 driver_name = d['name']
+#                 driver_phone = driver_phone or (d['phone'] or '')
+#             else:
+#                 driver_id = None
+
+#         if vehicle_id is not None:
+#             cur.execute("SELECT reg_no FROM vehicles WHERE id = ?", (vehicle_id,))
+#             v = cur.fetchone()
+#             if v:
+#                 vehicle_reg = v['reg_no']
+#             else:
+#                 vehicle_id = None
+#     except Exception:
+#         app.logger.exception("Failed to validate issue payload")
+#         return jsonify({'status': 'error', 'message': 'Failed to validate delivery lines.'}), 500
+#     finally:
+#         read_conn.close()
+
+#     if line_errors:
+#         return jsonify({
+#             'status': 'error',
+#             'message': 'Please fix the highlighted line errors.',
+#             'errors': line_errors,
+#         }), 400
+
+#     if not normalized_lines:
+#         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
+
+#     # Step 2: Allocate sequence numbers on their own short connection
+#     # BEFORE opening the main write transaction (prevents "database is locked").
+#     try:
+#         delivery_no = generate_delivery_no()
+#         order_ref = order_ref_in or generate_order_ref()
+#     except sqlite3.OperationalError:
+#         app.logger.exception("Could not allocate delivery/order sequence")
+#         return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+
+#     # Step 3: Persist delivery header, stock update, lines, and ledger atomically
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+
+#         cur.execute("""
+#             INSERT INTO deliveries (
+#                 delivery_no, order_ref, recipient, recipient_phone, recipient_email,
+#                 address, vehicle_id, vehicle_reg, driver_id, driver_name, driver_phone,
+#                 remarks, created_by, confirmed, confirmed_at, created_at, updated_at
+#             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'), datetime('now'), datetime('now'))
+#         """, (
+#             delivery_no, order_ref, recipient, recipient_phone, recipient_email,
+#             address, vehicle_id, vehicle_reg, driver_id, driver_name, driver_phone,
+#             remarks, username
+#         ))
+#         delivery_id = cur.lastrowid
+
+#         for ln in normalized_lines:
+#             # Decrement on_hand FIRST (or create placeholder if allowed) so any FK succeeds
+#             cur.execute(
+#                 "UPDATE items SET on_hand = COALESCE(on_hand, 0) - ?, updated_at = datetime('now') WHERE sku = ?",
+#                 (abs(ln['qty']), ln['item_sku'])
+#             )
+#             if cur.rowcount == 0 and ALLOW_UNKNOWN_SKU:
+#                 cur.execute("""
+#                     INSERT INTO items (sku, name, unit, category, on_hand, reorder_level, created_at, updated_at)
+#                     VALUES (?, ?, ?, '', ?, NULL, datetime('now'), datetime('now'))
+#                 """, (ln['item_sku'], ln['item_sku'], ln['unit'], -abs(ln['qty'])))
+
+#             # Build delivery_lines INSERT matching live table columns
+#             dl_data = {'delivery_id': delivery_id}
+#             if 'item_sku' in dl_cols:
+#                 dl_data['item_sku'] = ln['item_sku']
+#             if 'sku' in dl_cols:
+#                 dl_data['sku'] = ln['sku']
+#             if 'qty' in dl_cols:
+#                 dl_data['qty'] = ln['qty']
+#             if 'unit' in dl_cols:
+#                 dl_data['unit'] = ln['unit']
+#             if 'location_id' in dl_cols:
+#                 dl_data['location_id'] = ln['location_id']
+#             if 'location' in dl_cols:
+#                 dl_data['location'] = ln['location']
+#             if 'batch_no' in dl_cols:
+#                 dl_data['batch_no'] = ln['batch_no']
+#             if 'batch_id' in dl_cols:
+#                 dl_data['batch_id'] = ln['batch_id']
+#             if 'expiry' in dl_cols:
+#                 dl_data['expiry'] = ln['expiry']
+#             if 'line_notes' in dl_cols:
+#                 dl_data['line_notes'] = ln['line_notes']
+
+#             dl_cols_sql = ', '.join(dl_data.keys())
+#             dl_placeholders = ', '.join('?' for _ in dl_data)
+#             cur.execute(
+#                 f"INSERT INTO delivery_lines ({dl_cols_sql}) VALUES ({dl_placeholders})",
+#                 tuple(dl_data.values())
+#             )
+
+#             # Build stock_ledger INSERT matching live table columns
+#             sl_data = {}
+#             if 'sku' in sl_cols:
+#                 sl_data['sku'] = ln['sku']
+#             if 'item_sku' in sl_cols:
+#                 sl_data['item_sku'] = ln['item_sku']
+#             if 'qty' in sl_cols:
+#                 sl_data['qty'] = -abs(ln['qty'])
+#             if 'txn_type' in sl_cols:
+#                 sl_data['txn_type'] = 'ISSUE'
+#             if 'location_id' in sl_cols and ln['location_id'] is not None:
+#                 sl_data['location_id'] = ln['location_id']
+#             if 'from_location_id' in sl_cols and ln['location_id'] is not None:
+#                 sl_data['from_location_id'] = ln['location_id']
+#             if 'reference' in sl_cols:
+#                 sl_data['reference'] = delivery_no
+#             if 'batch_no' in sl_cols:
+#                 sl_data['batch_no'] = ln['batch_no']
+#             if 'created_by' in sl_cols:
+#                 sl_data['created_by'] = username
+#             if 'notes' in sl_cols:
+#                 sl_data['notes'] = f"Delivery {delivery_no}"
+
+#             sl_cols_list = list(sl_data.keys())
+#             sl_vals_sql = ['?' for _ in sl_cols_list]
+#             if 'when_ts' in sl_cols:
+#                 sl_cols_list.append('when_ts')
+#                 sl_vals_sql.append("datetime('now')")
+
+#             cur.execute(
+#                 f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
+#                 tuple(sl_data.values())
+#             )
+
+#         conn.commit()
+#     except Exception:
+#         conn.rollback()
+#         app.logger.exception("Failed to create issue")
+#         return jsonify({'status': 'error', 'message': 'Failed to issue goods.'}), 500
+#     finally:
+#         conn.close()
+
+#     # Step 4: Generate PDF and queue email AFTER commit & close
+#     pdf_path = None
+#     try:
+#         pdf_path = generate_pdf_for_delivery(
+#             delivery_no, order_ref, recipient, recipient_phone, recipient_email,
+#             address, driver_name, driver_phone, vehicle_reg, remarks,
+#             normalized_lines, prepared_by=username
+#         )
+#         if pdf_path:
+#             conn2 = get_conn()
+#             try:
+#                 conn2.execute("UPDATE deliveries SET document_path = ? WHERE id = ?", (pdf_path, delivery_id))
+#                 conn2.commit()
+#                 app.logger.info("PDF generated at: %s", pdf_path)
+#             finally:
+#                 conn2.close()
+#     except Exception:
+#         app.logger.exception("PDF generation failed for delivery %s", delivery_id)
+
+#     emailed = False
+#     if pdf_path and recipient_email:
+#         try:
+#             emailed = bool(send_delivery_email(recipient_email, delivery_no, order_ref, pdf_path, delivery_id))
+#         except Exception:
+#             app.logger.exception("Failed to queue delivery email for %s", delivery_no)
+
+#     return jsonify({
+#         'status': 'ok',
+#         'delivery_id': delivery_id,
+#         'delivery_no': delivery_no,
+#         'order_ref': order_ref,
+#         'pdf_generated': bool(pdf_path),
+#         'email_queued': emailed,
+#     }), 200
+
+
+# @app.route('/issue/<int:delivery_id>/pdf')
+# def download_delivery_pdf(delivery_id):
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT document_path, delivery_no FROM deliveries WHERE id = ?", (delivery_id,))
+#         row = cur.fetchone()
+#     finally:
+#         conn.close()
+
+#     if not row or not row['document_path'] or not os.path.isfile(row['document_path']):
+#         abort(404)
+
+#     return send_file(
+#         row['document_path'],
+#         as_attachment=False,
+#         download_name=f"{row['delivery_no'] or delivery_id}.pdf"
+#     )
+
+
+# @app.route('/delivery/<string:delivery_no>')
+# def print_delivery_note(delivery_no):
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+#         cur.execute("SELECT * FROM deliveries WHERE delivery_no = ?", (delivery_no,))
+#         tx = cur.fetchone()
+#         if not tx:
+#             abort(404)
+
+#         dl_cols = _get_table_columns(cur, 'delivery_lines')
+
+#         if 'item_sku' in dl_cols and 'sku' in dl_cols:
+#             sku_expr = "COALESCE(NULLIF(dl.item_sku, ''), dl.sku)"
+#         elif 'item_sku' in dl_cols:
+#             sku_expr = "dl.item_sku"
+#         else:
+#             sku_expr = "dl.sku"
+
+#         unit_expr = (
+#             "COALESCE(NULLIF(dl.unit, ''), i.unit, 'pcs')"
+#             if 'unit' in dl_cols
+#             else "COALESCE(i.unit, 'pcs')"
+#         )
+
+#         if 'batch_no' in dl_cols and 'batch_id' in dl_cols:
+#             batch_expr = "COALESCE(NULLIF(dl.batch_no, ''), dl.batch_id, '')"
+#         elif 'batch_no' in dl_cols:
+#             batch_expr = "COALESCE(dl.batch_no, '')"
+#         elif 'batch_id' in dl_cols:
+#             batch_expr = "COALESCE(dl.batch_id, '')"
+#         else:
+#             batch_expr = "''"
+
+#         joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
+#         if 'location_id' in dl_cols:
+#             loc_cols = _get_table_columns(cur, 'locations')
+#             joins.append("LEFT JOIN locations l ON l.id = dl.location_id")
+#             if 'location' in dl_cols:
+#                 loc_expr = "COALESCE(NULLIF(l.name, ''), dl.location, '')"
+#             elif 'code' in loc_cols:
+#                 loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+#             else:
+#                 loc_expr = "COALESCE(l.name, '')"
+#         elif 'location' in dl_cols:
+#             loc_expr = "COALESCE(dl.location, '')"
+#         else:
+#             loc_expr = "''"
+
+#         cur.execute(f"""
+#             SELECT {sku_expr} AS sku,
+#                    COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
+#                    dl.qty,
+#                    {unit_expr} AS unit,
+#                    {batch_expr} AS batch_id,
+#                    {loc_expr} AS location
+#             FROM delivery_lines dl
+#             {' '.join(joins)}
+#             WHERE dl.delivery_id = ?
+#         """, (tx['id'],))
+#         lines = [dict(r) for r in cur.fetchall()]
+#     finally:
+#         conn.close()
+
+#     return render_template('delivery_note.html', tx=dict(tx), lines=lines)
+
+
 import math
 import os
 import re
@@ -4737,10 +6436,49 @@ from reportlab.pdfgen import canvas
 ALLOW_UNKNOWN_SKU = False      # Set True if you want missing SKUs auto-created
 ALLOW_NEGATIVE_STOCK = True    # Set False to block issuing more than items.on_hand
 
+# Ensure older databases have driver & turnboy columns on deliveries
+ensure_columns('deliveries', {
+    'driver_name': 'TEXT',
+    'driver_phone': 'TEXT',
+    'turnboy_id': 'INTEGER',
+    'turnboy_name': 'TEXT',
+    'turnboy_phone': 'TEXT',
+    'email_error': 'TEXT',
+})
+
+
+def ensure_turnboys_table():
+    conn = get_conn()
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS turnboys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                phone TEXT,
+                id_no TEXT,
+                created_at DATETIME DEFAULT (datetime('now'))
+            )
+        """)
+        conn.commit()
+    except Exception:
+        app.logger.exception("Failed to ensure turnboys table")
+    finally:
+        conn.close()
+
+
+ensure_turnboys_table()
+
 # -------------------------------------------------------------------
-# Shared helpers (keep only ONE copy in app.py if already added for /receive)
+# Shared helpers (keep only ONE copy in app.py)
 # -------------------------------------------------------------------
 EMAIL_RE = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+SAFE_FILENAME_RE = re.compile(r'[^A-Za-z0-9_.-]+')
+SKU_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+
+
+class _InsufficientStockError(Exception):
+    pass
 
 
 def _clean_str(value):
@@ -4755,7 +6493,12 @@ def _parse_optional_int(value):
     if isinstance(value, int):
         return value
     s = _clean_str(value)
-    return int(s) if s.isdigit() else None
+    return int(s) if (s.isascii() and s.isdigit()) else None
+
+
+def _normalize_qty(val):
+    rounded = round(float(val), 4)
+    return int(rounded) if rounded.is_integer() else rounded
 
 
 def _get_table_columns(cur, table):
@@ -4765,11 +6508,14 @@ def _get_table_columns(cur, table):
 
 def _resolve_location(cur, raw_location_id, raw_location):
     """
-    Accepts either a numeric location_id or a location name.
-    Returns (location_id, location_name). Raises ValueError if not found.
+    Accepts either a numeric location_id, a location name, or a location code.
+    Returns (location_id, location_name). Raises ValueError if not found or invalid.
     """
-    candidate = raw_location_id if raw_location_id not in (None, '') else raw_location
-    if candidate in (None, ''):
+    if isinstance(raw_location_id, bool) or isinstance(raw_location, bool):
+        raise ValueError("Invalid location value")
+
+    candidate = raw_location_id if _clean_str(raw_location_id) != '' else raw_location
+    if candidate is None or _clean_str(candidate) == '':
         return None, ''
 
     loc_id = _parse_optional_int(candidate)
@@ -4779,13 +6525,20 @@ def _resolve_location(cur, raw_location_id, raw_location):
         if row:
             return row['id'], row['name']
 
-    loc_name = _clean_str(candidate)
-    cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_name,))
+    loc_text = _clean_str(candidate)
+    loc_cols = _get_table_columns(cur, 'locations')
+    if 'code' in loc_cols:
+        cur.execute(
+            "SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?) OR LOWER(code) = LOWER(?)",
+            (loc_text, loc_text)
+        )
+    else:
+        cur.execute("SELECT id, name FROM locations WHERE LOWER(name) = LOWER(?)", (loc_text,))
     row = cur.fetchone()
     if row:
         return row['id'], row['name']
 
-    raise ValueError(f"Location '{loc_name}' does not exist")
+    raise ValueError(f"Location '{loc_text}' does not exist")
 
 
 def _fmt_qty(val):
@@ -4815,14 +6568,19 @@ def _get_docs_dir():
 
 
 # -------------------------------------------------------------------
-# Drivers & Vehicles API
+# Drivers, Turnboys & Vehicles API
 # -------------------------------------------------------------------
 @app.route('/api/drivers', methods=['GET'])
 def api_list_drivers():
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id, name, phone, license_no FROM drivers ORDER BY name ASC")
+        d_cols = _get_table_columns(cur, 'drivers')
+        if not d_cols:
+            return jsonify({'status': 'ok', 'drivers': []})
+        phone_sel = "phone" if 'phone' in d_cols else "'' AS phone"
+        lic_sel = "license_no" if 'license_no' in d_cols else "'' AS license_no"
+        cur.execute(f"SELECT id, name, {phone_sel}, {lic_sel} FROM drivers ORDER BY LOWER(name) ASC")
         return jsonify({'status': 'ok', 'drivers': [dict(r) for r in cur.fetchall()]})
     except Exception:
         app.logger.exception("Failed to list drivers")
@@ -4847,9 +6605,30 @@ def api_create_driver():
     conn = get_conn()
     try:
         cur = conn.cursor()
+        d_cols = _get_table_columns(cur, 'drivers')
+        if 'phone' in d_cols:
+            cur.execute(
+                "SELECT 1 FROM drivers WHERE LOWER(name) = LOWER(?) AND COALESCE(phone, '') = ?",
+                (name, phone)
+            )
+            if cur.fetchone():
+                return jsonify({'status': 'error', 'message': 'This driver is already saved.'}), 400
+
+        ins_data = {'name': name}
+        if 'phone' in d_cols:
+            ins_data['phone'] = phone
+        if 'license_no' in d_cols:
+            ins_data['license_no'] = license_no
+
+        cols_list = list(ins_data.keys())
+        vals_sql = ['?' for _ in cols_list]
+        if 'created_at' in d_cols:
+            cols_list.append('created_at')
+            vals_sql.append("datetime('now')")
+
         cur.execute(
-            "INSERT INTO drivers (name, phone, license_no, created_at) VALUES (?, ?, ?, datetime('now'))",
-            (name, phone, license_no)
+            f"INSERT INTO drivers ({', '.join(cols_list)}) VALUES ({', '.join(vals_sql)})",
+            tuple(ins_data.values())
         )
         conn.commit()
         return jsonify({
@@ -4872,12 +6651,98 @@ def api_create_driver():
         conn.close()
 
 
+@app.route('/api/turnboys', methods=['GET'])
+def api_list_turnboys():
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        tb_cols = _get_table_columns(cur, 'turnboys')
+        if not tb_cols:
+            return jsonify({'status': 'ok', 'turnboys': []})
+        phone_sel = "phone" if 'phone' in tb_cols else "'' AS phone"
+        id_no_sel = "id_no" if 'id_no' in tb_cols else "'' AS id_no"
+        cur.execute(f"SELECT id, name, {phone_sel}, {id_no_sel} FROM turnboys ORDER BY LOWER(name) ASC")
+        return jsonify({'status': 'ok', 'turnboys': [dict(r) for r in cur.fetchall()]})
+    except Exception:
+        app.logger.exception("Failed to list turnboys")
+        return jsonify({'status': 'error', 'message': 'Failed to load turnboys.'}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/turnboys', methods=['POST'])
+def api_create_turnboy():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+    name = _clean_str(data.get('name'))
+    phone = _clean_str(data.get('phone'))
+    id_no = _clean_str(data.get('id_no'))
+
+    if not name:
+        return jsonify({'status': 'error', 'message': 'Turnboy name is required.'}), 400
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        tb_cols = _get_table_columns(cur, 'turnboys')
+        if 'phone' in tb_cols:
+            cur.execute(
+                "SELECT 1 FROM turnboys WHERE LOWER(name) = LOWER(?) AND COALESCE(phone, '') = ?",
+                (name, phone)
+            )
+            if cur.fetchone():
+                return jsonify({'status': 'error', 'message': 'This turnboy is already saved.'}), 400
+
+        ins_data = {'name': name}
+        if 'phone' in tb_cols:
+            ins_data['phone'] = phone
+        if 'id_no' in tb_cols:
+            ins_data['id_no'] = id_no
+
+        cols_list = list(ins_data.keys())
+        vals_sql = ['?' for _ in cols_list]
+        if 'created_at' in tb_cols:
+            cols_list.append('created_at')
+            vals_sql.append("datetime('now')")
+
+        cur.execute(
+            f"INSERT INTO turnboys ({', '.join(cols_list)}) VALUES ({', '.join(vals_sql)})",
+            tuple(ins_data.values())
+        )
+        conn.commit()
+        return jsonify({
+            'status': 'ok',
+            'turnboy': {
+                'id': cur.lastrowid,
+                'name': name,
+                'phone': phone,
+                'id_no': id_no,
+            }
+        }), 201
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return jsonify({'status': 'error', 'message': 'Turnboy already exists or violates a constraint.'}), 400
+    except Exception:
+        conn.rollback()
+        app.logger.exception("Failed to create turnboy")
+        return jsonify({'status': 'error', 'message': 'Failed to create turnboy.'}), 500
+    finally:
+        conn.close()
+
+
 @app.route('/api/vehicles', methods=['GET'])
 def api_list_vehicles():
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id, reg_no, make_model, capacity FROM vehicles ORDER BY reg_no ASC")
+        v_cols = _get_table_columns(cur, 'vehicles')
+        if not v_cols:
+            return jsonify({'status': 'ok', 'vehicles': []})
+        model_sel = "make_model" if 'make_model' in v_cols else "'' AS make_model"
+        cap_sel = "capacity" if 'capacity' in v_cols else "'' AS capacity"
+        cur.execute(f"SELECT id, reg_no, {model_sel}, {cap_sel} FROM vehicles ORDER BY LOWER(reg_no) ASC")
         return jsonify({'status': 'ok', 'vehicles': [dict(r) for r in cur.fetchall()]})
     except Exception:
         app.logger.exception("Failed to list vehicles")
@@ -4906,9 +6771,22 @@ def api_create_vehicle():
         if cur.fetchone():
             return jsonify({'status': 'error', 'message': 'Vehicle already registered.'}), 400
 
+        v_cols = _get_table_columns(cur, 'vehicles')
+        ins_data = {'reg_no': reg_no}
+        if 'make_model' in v_cols:
+            ins_data['make_model'] = make_model
+        if 'capacity' in v_cols:
+            ins_data['capacity'] = capacity
+
+        cols_list = list(ins_data.keys())
+        vals_sql = ['?' for _ in cols_list]
+        if 'created_at' in v_cols:
+            cols_list.append('created_at')
+            vals_sql.append("datetime('now')")
+
         cur.execute(
-            "INSERT INTO vehicles (reg_no, make_model, capacity, created_at) VALUES (?, ?, ?, datetime('now'))",
-            (reg_no, make_model, capacity)
+            f"INSERT INTO vehicles ({', '.join(cols_list)}) VALUES ({', '.join(vals_sql)})",
+            tuple(ins_data.values())
         )
         conn.commit()
         return jsonify({
@@ -4932,15 +6810,15 @@ def api_create_vehicle():
 
 
 # -------------------------------------------------------------------
-# Delivery Note PDF generator
+# Delivery Note PDF generator (with Driver + Phone & Turnboy + Phone)
 # -------------------------------------------------------------------
 def generate_pdf_for_delivery(
     delivery_no, order_ref, recipient, recipient_phone, recipient_email,
     address, driver_name, driver_phone, vehicle_reg, remarks, lines,
-    prepared_by='web'
+    prepared_by='web', turnboy_name='', turnboy_phone=''
 ):
     docs_dir = _get_docs_dir()
-    safe_no = re.sub(r'[^A-Za-z0-9._-]+', '_', str(delivery_no or 'delivery'))
+    safe_no = SAFE_FILENAME_RE.sub('_', str(delivery_no or 'delivery'))
     pdf_path = os.path.join(docs_dir, f"{safe_no}.pdf")
 
     c = canvas.Canvas(pdf_path, pagesize=A4)
@@ -4948,6 +6826,11 @@ def generate_pdf_for_delivery(
     left = 40
     right = width - 40
     now_str = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+
+    def _person_label(name, phone):
+        if name and phone:
+            return f"{name} ({phone})"
+        return name or phone or '—'
 
     def draw_header():
         c.setFont("Helvetica-Bold", 15)
@@ -4987,8 +6870,10 @@ def generate_pdf_for_delivery(
     y = draw_table_header(height - 140)
     c.setStrokeColor(colors.HexColor("#e5e5e5"))
 
-    for ln in (lines or []):
-        if y < 120:
+    total_qty = 0.0
+    line_items = list(lines or [])
+    for ln in line_items:
+        if y < 130:
             c.showPage()
             draw_header()
             y = draw_table_header(height - 140)
@@ -4997,6 +6882,10 @@ def generate_pdf_for_delivery(
         sku = ln.get('item_sku') or ln.get('sku') or ''
         name = ln.get('name') or sku
         batch = ln.get('batch_no') or ln.get('batch_id') or '—'
+        try:
+            total_qty += float(ln.get('qty') or 0)
+        except (TypeError, ValueError):
+            pass
         qty_display = f"{_fmt_qty(ln.get('qty'))} {ln.get('unit') or ''}".strip()
         location = ln.get('location') or '—'
 
@@ -5010,28 +6899,37 @@ def generate_pdf_for_delivery(
         c.line(left, y - 6, right, y - 6)
         y -= 18
 
-    y -= 16
-    if y < 110:
+    # Totals summary strip
+    c.setFillColor(colors.HexColor("#fafafa"))
+    c.rect(left, y - 4, right - left, 18, stroke=0, fill=1)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(left + 4, y + 2, f"Total lines: {len(line_items)}")
+    c.drawRightString(442, y + 2, f"Total qty: {_fmt_qty(total_qty)}")
+    y -= 26
+
+    # Keep crew, remarks, and signature block together on one page
+    if y < 130:
         c.showPage()
         y = height - 60
 
-    c.setFont("Helvetica", 9)
-    driver_display = driver_name or '—'
-    if driver_name and driver_phone:
-        driver_display = f"{driver_name} ({driver_phone})"
-    elif not driver_name and driver_phone:
-        driver_display = driver_phone
+    driver_display = _person_label(driver_name, driver_phone)
+    turnboy_display = _person_label(turnboy_name, turnboy_phone)
 
-    c.drawString(left, y, _fit_text(c, f"Driver: {driver_display}", "Helvetica", 9, 250))
-    c.drawString(300, y, _fit_text(c, f"Vehicle: {vehicle_reg or '—'}", "Helvetica", 9, right - 300))
-    y -= 18
+    c.setFont("Helvetica", 9)
+    c.drawString(left, y, _fit_text(c, f"Driver: {driver_display}", "Helvetica", 9, 255))
+    c.drawString(305, y, _fit_text(c, f"Vehicle: {vehicle_reg or '—'}", "Helvetica", 9, right - 305))
+    y -= 16
+
+    c.drawString(left, y, _fit_text(c, f"Turnboy: {turnboy_display}", "Helvetica", 9, 255))
+    c.drawString(305, y, _fit_text(c, f"Prepared by: {prepared_by or 'web'}", "Helvetica", 9, right - 305))
+    y -= 16
 
     if remarks:
         c.drawString(left, y, _fit_text(c, f"Remarks: {remarks}", "Helvetica", 9, right - left))
         y -= 18
 
-    c.drawString(left, y, f"Prepared by: {prepared_by or 'web'}")
-    y -= 30
+    y -= 18
     c.drawString(left, y, "Recipient signature: __________________________     Date: _________________")
 
     c.save()
@@ -5043,20 +6941,47 @@ def generate_pdf_for_delivery(
 # -------------------------------------------------------------------
 @app.route('/issue', methods=['GET'])
 def issue():
+    items_list, locations_list, drivers_list, turnboys_list, vehicles_list = [], [], [], [], []
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT sku, name, unit FROM items ORDER BY name ASC")
-        items_list = [dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+
+        cur.execute("SELECT sku, name, unit, COALESCE(on_hand, 0) AS on_hand FROM items ORDER BY LOWER(name) ASC, LOWER(sku) ASC")
+        for r in cur.fetchall():
+            d = dict(r)
+            try:
+                d['on_hand'] = _normalize_qty(d['on_hand'] or 0)
+            except (TypeError, ValueError):
+                d['on_hand'] = 0
+            items_list.append(d)
+
+        loc_cols = _get_table_columns(cur, 'locations')
+        code_sel = "code," if 'code' in loc_cols else "'' AS code,"
+        cur.execute(f"SELECT id, {code_sel} name FROM locations ORDER BY LOWER(name) ASC")
         locations_list = [dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT id, name, phone, license_no FROM drivers ORDER BY name ASC")
-        drivers_list = [dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT id, reg_no, make_model, capacity FROM vehicles ORDER BY reg_no ASC")
-        vehicles_list = [dict(r) for r in cur.fetchall()]
+
+        d_cols = _get_table_columns(cur, 'drivers')
+        if d_cols:
+            phone_sel = "phone" if 'phone' in d_cols else "'' AS phone"
+            lic_sel = "license_no" if 'license_no' in d_cols else "'' AS license_no"
+            cur.execute(f"SELECT id, name, {phone_sel}, {lic_sel} FROM drivers ORDER BY LOWER(name) ASC")
+            drivers_list = [dict(r) for r in cur.fetchall()]
+
+        tb_cols = _get_table_columns(cur, 'turnboys')
+        if tb_cols:
+            tb_phone_sel = "phone" if 'phone' in tb_cols else "'' AS phone"
+            tb_id_sel = "id_no" if 'id_no' in tb_cols else "'' AS id_no"
+            cur.execute(f"SELECT id, name, {tb_phone_sel}, {tb_id_sel} FROM turnboys ORDER BY LOWER(name) ASC")
+            turnboys_list = [dict(r) for r in cur.fetchall()]
+
+        v_cols = _get_table_columns(cur, 'vehicles')
+        if v_cols:
+            model_sel = "make_model" if 'make_model' in v_cols else "'' AS make_model"
+            cap_sel = "capacity" if 'capacity' in v_cols else "'' AS capacity"
+            cur.execute(f"SELECT id, reg_no, {model_sel}, {cap_sel} FROM vehicles ORDER BY LOWER(reg_no) ASC")
+            vehicles_list = [dict(r) for r in cur.fetchall()]
     except Exception:
         app.logger.exception("Failed to load issue page data")
-        items_list, locations_list, drivers_list, vehicles_list = [], [], [], []
     finally:
         conn.close()
 
@@ -5065,6 +6990,7 @@ def issue():
         items=items_list,
         locations=locations_list,
         drivers=drivers_list,
+        turnboys=turnboys_list,
         vehicles=vehicles_list,
         user=session.get('username'),
         csrf_token=generate_csrf()
@@ -5073,14 +6999,6 @@ def issue():
 
 @app.route('/api/issue', methods=['POST'])
 def api_issue():
-    """
-    Confirms a delivery note (issue):
-      1. Validates recipient, email, and every submitted line (indexed 400 errors).
-      2. Resolves locations, real item names/units, drivers, and vehicles.
-      3. Allocates sequence numbers outside the write transaction to avoid DB locks.
-      4. Saves deliveries, items, delivery_lines, and stock_ledger atomically.
-      5. Generates PDF and queues email AFTER commit & close.
-    """
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
@@ -5093,10 +7011,16 @@ def api_issue():
     order_ref_in = _clean_str(data.get('order_ref'))
 
     driver_id = _parse_optional_int(data.get('driver_id'))
-    vehicle_id = _parse_optional_int(data.get('vehicle_id'))
     driver_name = _clean_str(data.get('driver_name'))
     driver_phone = _clean_str(data.get('driver_phone'))
+
+    turnboy_id = _parse_optional_int(data.get('turnboy_id'))
+    turnboy_name = _clean_str(data.get('turnboy_name'))
+    turnboy_phone = _clean_str(data.get('turnboy_phone'))
+
+    vehicle_id = _parse_optional_int(data.get('vehicle_id'))
     vehicle_reg = _clean_str(data.get('vehicle_reg'))
+
     raw_lines = data.get('lines')
     username = _clean_str(session.get('username')) or 'web'
 
@@ -5107,7 +7031,7 @@ def api_issue():
     if not isinstance(raw_lines, list) or len(raw_lines) == 0:
         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
 
-    # Step 1: Validate lines & inspect live schema on a read-only connection
+    # Step 1: Validate lines, crew, vehicle & inspect live schema on a read-only connection
     normalized_lines = []
     line_errors = {}
     requested_by_sku = {}
@@ -5115,8 +7039,10 @@ def api_issue():
     read_conn = get_conn()
     try:
         cur = read_conn.cursor()
+        del_cols = _get_table_columns(cur, 'deliveries')
         dl_cols = _get_table_columns(cur, 'delivery_lines')
         sl_cols = _get_table_columns(cur, 'stock_ledger')
+        tb_cols = _get_table_columns(cur, 'turnboys')
 
         for idx, ln in enumerate(raw_lines):
             errs = []
@@ -5125,22 +7051,37 @@ def api_issue():
                 continue
 
             item_sku = _clean_str(ln.get('item_sku') or ln.get('sku'))
+            item_row = None
             if not item_sku:
                 errs.append('SKU is required')
+            else:
+                cur.execute(
+                    "SELECT sku, name, unit, on_hand FROM items WHERE LOWER(sku) = LOWER(?)",
+                    (item_sku,)
+                )
+                item_row = cur.fetchone()
+                if item_row:
+                    item_sku = item_row['sku']  # canonical DB casing
+                elif not ALLOW_UNKNOWN_SKU:
+                    errs.append(f"SKU '{item_sku}' was not found in inventory")
+                elif not SKU_RE.match(item_sku) or item_sku.lower() == 'adjust':
+                    errs.append('SKU may only contain letters, numbers, hyphens, and underscores')
 
             raw_qty = ln.get('qty')
-            qty = 0.0
-            if isinstance(raw_qty, bool) or raw_qty is None:
+            clean_qty = 0
+            if isinstance(raw_qty, bool) or raw_qty is None or _clean_str(raw_qty) == '':
                 errs.append('Quantity must be a valid number')
             else:
                 try:
                     qty = float(raw_qty)
                     if not math.isfinite(qty) or qty <= 0:
                         errs.append('Quantity must be greater than 0')
+                    else:
+                        clean_qty = _normalize_qty(qty)
+                        if clean_qty <= 0:
+                            errs.append('Quantity must be greater than 0')
                 except (TypeError, ValueError):
                     errs.append('Quantity must be a valid number')
-
-            clean_qty = int(qty) if math.isfinite(qty) and qty > 0 and qty.is_integer() else qty
 
             location_id = None
             location_name = ''
@@ -5154,19 +7095,21 @@ def api_issue():
                 else:
                     location_name = _clean_str(raw_loc or raw_loc_id)
 
-            item_row = None
-            if item_sku:
-                cur.execute("SELECT sku, name, unit, on_hand FROM items WHERE sku = ?", (item_sku,))
-                item_row = cur.fetchone()
-                if not item_row and not ALLOW_UNKNOWN_SKU:
-                    errs.append(f"SKU '{item_sku}' was not found in inventory")
+            expiry = _clean_str(ln.get('expiry')) or None
+            if expiry:
+                if not ISO_DATE_RE.match(expiry):
+                    errs.append('Expiry date must use YYYY-MM-DD format')
+                else:
+                    try:
+                        datetime.strptime(expiry, '%Y-%m-%d')
+                    except ValueError:
+                        errs.append('Expiry date is not a valid calendar date')
 
             if item_row and not errs and not ALLOW_NEGATIVE_STOCK:
                 available = float(item_row['on_hand'] or 0)
                 cumulative = requested_by_sku.get(item_sku, 0.0) + float(clean_qty)
                 if cumulative > available:
-                    avail_disp = int(available) if available.is_integer() else available
-                    errs.append(f"Insufficient stock for {item_sku} (available: {avail_disp})")
+                    errs.append(f"Insufficient stock for {item_sku} (available: {_fmt_qty(available)})")
 
             if errs:
                 line_errors[str(idx)] = errs
@@ -5179,7 +7122,6 @@ def api_issue():
             )
             item_name = (item_row['name'] if item_row and item_row['name'] else item_sku)
             batch_no = _clean_str(ln.get('batch_no') or ln.get('batch_id') or ln.get('batch')) or None
-            expiry = _clean_str(ln.get('expiry')) or None
             line_notes = _clean_str(ln.get('line_notes') or ln.get('notes')) or None
 
             normalized_lines.append({
@@ -5196,7 +7138,7 @@ def api_issue():
                 'line_notes': line_notes,
             })
 
-        # Resolve driver & vehicle on read connection (clear missing IDs to avoid FK errors)
+        # Resolve driver (edited phone wins; otherwise fall back to DB phone)
         if driver_id is not None:
             cur.execute("SELECT name, phone FROM drivers WHERE id = ?", (driver_id,))
             d = cur.fetchone()
@@ -5206,6 +7148,20 @@ def api_issue():
             else:
                 driver_id = None
 
+        # Resolve turnboy (edited phone wins; otherwise fall back to DB phone)
+        if turnboy_id is not None and tb_cols:
+            tb_phone_col = "phone" if 'phone' in tb_cols else "'' AS phone"
+            cur.execute(f"SELECT name, {tb_phone_col} FROM turnboys WHERE id = ?", (turnboy_id,))
+            tb = cur.fetchone()
+            if tb:
+                turnboy_name = tb['name']
+                turnboy_phone = turnboy_phone or (tb['phone'] or '')
+            else:
+                turnboy_id = None
+        elif not tb_cols:
+            turnboy_id = None
+
+        # Resolve vehicle
         if vehicle_id is not None:
             cur.execute("SELECT reg_no FROM vehicles WHERE id = ?", (vehicle_id,))
             v = cur.fetchone()
@@ -5230,7 +7186,6 @@ def api_issue():
         return jsonify({'status': 'error', 'message': 'At least one valid line is required.'}), 400
 
     # Step 2: Allocate sequence numbers on their own short connection
-    # BEFORE opening the main write transaction (prevents "database is locked").
     try:
         delivery_no = generate_delivery_no()
         order_ref = order_ref_in or generate_order_ref()
@@ -5243,30 +7198,65 @@ def api_issue():
     try:
         cur = conn.cursor()
 
-        cur.execute("""
-            INSERT INTO deliveries (
-                delivery_no, order_ref, recipient, recipient_phone, recipient_email,
-                address, vehicle_id, vehicle_reg, driver_id, driver_name, driver_phone,
-                remarks, created_by, confirmed, confirmed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'), datetime('now'), datetime('now'))
-        """, (
-            delivery_no, order_ref, recipient, recipient_phone, recipient_email,
-            address, vehicle_id, vehicle_reg, driver_id, driver_name, driver_phone,
-            remarks, username
-        ))
+        del_data = {}
+        for col_name, col_val in (
+            ('delivery_no', delivery_no),
+            ('order_ref', order_ref),
+            ('recipient', recipient),
+            ('recipient_phone', recipient_phone),
+            ('recipient_email', recipient_email),
+            ('address', address),
+            ('vehicle_id', vehicle_id),
+            ('vehicle_reg', vehicle_reg),
+            ('driver_id', driver_id),
+            ('driver_name', driver_name),
+            ('driver_phone', driver_phone),
+            ('turnboy_id', turnboy_id),
+            ('turnboy_name', turnboy_name),
+            ('turnboy_phone', turnboy_phone),
+            ('remarks', remarks),
+            ('created_by', username),
+            ('confirmed', 1),
+        ):
+            if col_name in del_cols:
+                del_data[col_name] = col_val
+
+        del_cols_list = list(del_data.keys())
+        del_vals_sql = ['?' for _ in del_cols_list]
+        for ts_col in ('confirmed_at', 'created_at', 'updated_at'):
+            if ts_col in del_cols:
+                del_cols_list.append(ts_col)
+                del_vals_sql.append("datetime('now')")
+
+        cur.execute(
+            f"INSERT INTO deliveries ({', '.join(del_cols_list)}) VALUES ({', '.join(del_vals_sql)})",
+            tuple(del_data.values())
+        )
         delivery_id = cur.lastrowid
 
         for ln in normalized_lines:
-            # Decrement on_hand FIRST (or create placeholder if allowed) so any FK succeeds
-            cur.execute(
-                "UPDATE items SET on_hand = COALESCE(on_hand, 0) - ?, updated_at = datetime('now') WHERE sku = ?",
-                (abs(ln['qty']), ln['item_sku'])
-            )
-            if cur.rowcount == 0 and ALLOW_UNKNOWN_SKU:
-                cur.execute("""
-                    INSERT INTO items (sku, name, unit, category, on_hand, reorder_level, created_at, updated_at)
-                    VALUES (?, ?, ?, '', ?, NULL, datetime('now'), datetime('now'))
-                """, (ln['item_sku'], ln['item_sku'], ln['unit'], -abs(ln['qty'])))
+            dec_qty = abs(ln['qty'])
+            if ALLOW_NEGATIVE_STOCK:
+                cur.execute(
+                    "UPDATE items SET on_hand = COALESCE(on_hand, 0) - ?, updated_at = datetime('now') WHERE sku = ?",
+                    (dec_qty, ln['item_sku'])
+                )
+                if cur.rowcount == 0 and ALLOW_UNKNOWN_SKU:
+                    cur.execute("""
+                        INSERT INTO items (sku, name, unit, category, on_hand, reorder_level, created_at, updated_at)
+                        VALUES (?, ?, ?, '', ?, NULL, datetime('now'), datetime('now'))
+                    """, (ln['item_sku'], ln['item_sku'], ln['unit'], -dec_qty))
+            else:
+                cur.execute(
+                    """UPDATE items
+                       SET on_hand = COALESCE(on_hand, 0) - ?, updated_at = datetime('now')
+                       WHERE sku = ? AND COALESCE(on_hand, 0) >= ?""",
+                    (dec_qty, ln['item_sku'], dec_qty)
+                )
+                if cur.rowcount == 0:
+                    raise _InsufficientStockError(
+                        f"Insufficient stock for {ln['item_sku']} (changed concurrently — please refresh and retry)."
+                    )
 
             # Build delivery_lines INSERT matching live table columns
             dl_data = {'delivery_id': delivery_id}
@@ -5305,9 +7295,11 @@ def api_issue():
             if 'item_sku' in sl_cols:
                 sl_data['item_sku'] = ln['item_sku']
             if 'qty' in sl_cols:
-                sl_data['qty'] = -abs(ln['qty'])
+                sl_data['qty'] = -dec_qty
             if 'txn_type' in sl_cols:
                 sl_data['txn_type'] = 'ISSUE'
+            if 'movement_type' in sl_cols:
+                sl_data['movement_type'] = 'ISSUE'
             if 'location_id' in sl_cols and ln['location_id'] is not None:
                 sl_data['location_id'] = ln['location_id']
             if 'from_location_id' in sl_cols and ln['location_id'] is not None:
@@ -5316,6 +7308,8 @@ def api_issue():
                 sl_data['reference'] = delivery_no
             if 'batch_no' in sl_cols:
                 sl_data['batch_no'] = ln['batch_no']
+            if 'batch_id' in sl_cols:
+                sl_data['batch_id'] = ln['batch_id']
             if 'created_by' in sl_cols:
                 sl_data['created_by'] = username
             if 'notes' in sl_cols:
@@ -5326,6 +7320,9 @@ def api_issue():
             if 'when_ts' in sl_cols:
                 sl_cols_list.append('when_ts')
                 sl_vals_sql.append("datetime('now')")
+            if 'created_at' in sl_cols:
+                sl_cols_list.append('created_at')
+                sl_vals_sql.append("datetime('now')")
 
             cur.execute(
                 f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
@@ -5333,6 +7330,17 @@ def api_issue():
             )
 
         conn.commit()
+    except _InsufficientStockError as stock_err:
+        conn.rollback()
+        return jsonify({'status': 'error', 'message': str(stock_err)}), 409
+    except sqlite3.OperationalError:
+        conn.rollback()
+        app.logger.exception("Database busy while issuing goods")
+        return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        app.logger.exception("Integrity error while creating delivery %s", delivery_no)
+        return jsonify({'status': 'error', 'message': 'Duplicate delivery reference or constraint conflict. Please retry.'}), 409
     except Exception:
         conn.rollback()
         app.logger.exception("Failed to create issue")
@@ -5346,7 +7354,8 @@ def api_issue():
         pdf_path = generate_pdf_for_delivery(
             delivery_no, order_ref, recipient, recipient_phone, recipient_email,
             address, driver_name, driver_phone, vehicle_reg, remarks,
-            normalized_lines, prepared_by=username
+            normalized_lines, prepared_by=username,
+            turnboy_name=turnboy_name, turnboy_phone=turnboy_phone
         )
         if pdf_path:
             conn2 = get_conn()
@@ -5363,14 +7372,29 @@ def api_issue():
     if pdf_path and recipient_email:
         try:
             emailed = bool(send_delivery_email(recipient_email, delivery_no, order_ref, pdf_path, delivery_id))
-        except Exception:
+        except Exception as err:
             app.logger.exception("Failed to queue delivery email for %s", delivery_no)
+            conn3 = get_conn()
+            try:
+                conn3.execute(
+                    "UPDATE deliveries SET email_error = ? WHERE id = ?",
+                    (str(err)[:500], delivery_id)
+                )
+                conn3.commit()
+            except Exception:
+                app.logger.exception("Failed to record email_error for delivery %s", delivery_id)
+            finally:
+                conn3.close()
 
     return jsonify({
         'status': 'ok',
         'delivery_id': delivery_id,
         'delivery_no': delivery_no,
         'order_ref': order_ref,
+        'driver_name': driver_name,
+        'driver_phone': driver_phone,
+        'turnboy_name': turnboy_name,
+        'turnboy_phone': turnboy_phone,
         'pdf_generated': bool(pdf_path),
         'email_queued': emailed,
     }), 200
@@ -5386,84 +7410,133 @@ def download_delivery_pdf(delivery_id):
     finally:
         conn.close()
 
-    if not row or not row['document_path'] or not os.path.isfile(row['document_path']):
+    if not row or not row['document_path']:
         abort(404)
 
+    docs_root = os.path.realpath(_get_docs_dir())
+    real_path = os.path.realpath(row['document_path'])
+    try:
+        in_docs_dir = os.path.commonpath([docs_root, real_path]) == docs_root
+    except ValueError:
+        in_docs_dir = False
+
+    if not in_docs_dir or not real_path.lower().endswith('.pdf') or not os.path.isfile(real_path):
+        abort(404)
+
+    safe_name = SAFE_FILENAME_RE.sub('_', str(row['delivery_no'] or delivery_id))
     return send_file(
-        row['document_path'],
+        real_path,
+        mimetype='application/pdf',
         as_attachment=False,
-        download_name=f"{row['delivery_no'] or delivery_id}.pdf"
+        download_name=f"{safe_name}.pdf"
     )
 
 
 @app.route('/delivery/<string:delivery_no>')
 def print_delivery_note(delivery_no):
+    delivery_no = _clean_str(delivery_no)
+    if not delivery_no:
+        abort(404)
+
+    tx = None
+    lines = []
+    db_failed = False
+
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM deliveries WHERE delivery_no = ?", (delivery_no,))
-        tx = cur.fetchone()
-        if not tx:
-            abort(404)
+        cur.execute("SELECT * FROM deliveries WHERE LOWER(delivery_no) = LOWER(?)", (delivery_no,))
+        tx_row = cur.fetchone()
+        if tx_row:
+            tx = dict(tx_row)
 
-        dl_cols = _get_table_columns(cur, 'delivery_lines')
+            # Backfill missing driver / turnboy name or phone from DB for older rows
+            if tx.get('driver_id') and (not tx.get('driver_name') or not tx.get('driver_phone')):
+                cur.execute("SELECT name, phone FROM drivers WHERE id = ?", (tx['driver_id'],))
+                d_row = cur.fetchone()
+                if d_row:
+                    tx['driver_name'] = tx.get('driver_name') or d_row['name'] or ''
+                    tx['driver_phone'] = tx.get('driver_phone') or d_row['phone'] or ''
 
-        if 'item_sku' in dl_cols and 'sku' in dl_cols:
-            sku_expr = "COALESCE(NULLIF(dl.item_sku, ''), dl.sku)"
-        elif 'item_sku' in dl_cols:
-            sku_expr = "dl.item_sku"
-        else:
-            sku_expr = "dl.sku"
+            tb_cols = _get_table_columns(cur, 'turnboys')
+            if tb_cols and tx.get('turnboy_id') and (not tx.get('turnboy_name') or not tx.get('turnboy_phone')):
+                tb_phone_col = "phone" if 'phone' in tb_cols else "'' AS phone"
+                cur.execute(f"SELECT name, {tb_phone_col} FROM turnboys WHERE id = ?", (tx['turnboy_id'],))
+                tb_row = cur.fetchone()
+                if tb_row:
+                    tx['turnboy_name'] = tx.get('turnboy_name') or tb_row['name'] or ''
+                    tx['turnboy_phone'] = tx.get('turnboy_phone') or tb_row['phone'] or ''
 
-        unit_expr = (
-            "COALESCE(NULLIF(dl.unit, ''), i.unit, 'pcs')"
-            if 'unit' in dl_cols
-            else "COALESCE(i.unit, 'pcs')"
-        )
+            dl_cols = _get_table_columns(cur, 'delivery_lines')
 
-        if 'batch_no' in dl_cols and 'batch_id' in dl_cols:
-            batch_expr = "COALESCE(NULLIF(dl.batch_no, ''), dl.batch_id, '')"
-        elif 'batch_no' in dl_cols:
-            batch_expr = "COALESCE(dl.batch_no, '')"
-        elif 'batch_id' in dl_cols:
-            batch_expr = "COALESCE(dl.batch_id, '')"
-        else:
-            batch_expr = "''"
-
-        joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
-        if 'location_id' in dl_cols:
-            loc_cols = _get_table_columns(cur, 'locations')
-            joins.append("LEFT JOIN locations l ON l.id = dl.location_id")
-            if 'location' in dl_cols:
-                loc_expr = "COALESCE(NULLIF(l.name, ''), dl.location, '')"
-            elif 'code' in loc_cols:
-                loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+            if 'item_sku' in dl_cols and 'sku' in dl_cols:
+                sku_expr = "COALESCE(NULLIF(dl.item_sku, ''), dl.sku)"
+            elif 'item_sku' in dl_cols:
+                sku_expr = "dl.item_sku"
             else:
-                loc_expr = "COALESCE(l.name, '')"
-        elif 'location' in dl_cols:
-            loc_expr = "COALESCE(dl.location, '')"
-        else:
-            loc_expr = "''"
+                sku_expr = "dl.sku"
 
-        cur.execute(f"""
-            SELECT {sku_expr} AS sku,
-                   COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
-                   dl.qty,
-                   {unit_expr} AS unit,
-                   {batch_expr} AS batch_id,
-                   {loc_expr} AS location
-            FROM delivery_lines dl
-            {' '.join(joins)}
-            WHERE dl.delivery_id = ?
-        """, (tx['id'],))
-        lines = [dict(r) for r in cur.fetchall()]
+            unit_expr = (
+                "COALESCE(NULLIF(dl.unit, ''), i.unit, 'pcs')"
+                if 'unit' in dl_cols
+                else "COALESCE(i.unit, 'pcs')"
+            )
+
+            if 'batch_no' in dl_cols and 'batch_id' in dl_cols:
+                batch_expr = "COALESCE(NULLIF(dl.batch_no, ''), dl.batch_id, '')"
+            elif 'batch_no' in dl_cols:
+                batch_expr = "COALESCE(dl.batch_no, '')"
+            elif 'batch_id' in dl_cols:
+                batch_expr = "COALESCE(dl.batch_id, '')"
+            else:
+                batch_expr = "''"
+
+            joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
+            if 'location_id' in dl_cols:
+                loc_cols = _get_table_columns(cur, 'locations')
+                joins.append("LEFT JOIN locations l ON l.id = dl.location_id")
+                if 'location' in dl_cols:
+                    loc_expr = "COALESCE(NULLIF(l.name, ''), dl.location, '')"
+                elif 'code' in loc_cols:
+                    loc_expr = "COALESCE(NULLIF(l.name, ''), NULLIF(l.code, ''), '')"
+                else:
+                    loc_expr = "COALESCE(l.name, '')"
+            elif 'location' in dl_cols:
+                loc_expr = "COALESCE(dl.location, '')"
+            else:
+                loc_expr = "''"
+
+            cur.execute(f"""
+                SELECT {sku_expr} AS sku,
+                       COALESCE(NULLIF(i.name, ''), {sku_expr}) AS name,
+                       dl.qty,
+                       {unit_expr} AS unit,
+                       {batch_expr} AS batch_id,
+                       {loc_expr} AS location
+                FROM delivery_lines dl
+                {' '.join(joins)}
+                WHERE dl.delivery_id = ?
+            """, (tx['id'],))
+
+            for r in cur.fetchall():
+                d = dict(r)
+                try:
+                    d['qty'] = _normalize_qty(d['qty'] or 0)
+                except (TypeError, ValueError):
+                    pass
+                lines.append(d)
+    except Exception:
+        db_failed = True
+        app.logger.exception("Failed to load delivery note %s for printing", delivery_no)
     finally:
         conn.close()
 
-    return render_template('delivery_note.html', tx=dict(tx), lines=lines)
+    if db_failed:
+        abort(500)
+    if not tx:
+        abort(404)
 
-
-
+    return render_template('delivery_note.html', tx=tx, lines=lines)
 
 # @app.route('/issue')
 # def issue():
@@ -5981,6 +8054,225 @@ def print_delivery_note(delivery_no):
 # -------------------------------------------------------------------
 # Ledger
 # -------------------------------------------------------------------
+# def _fmt_ledger_ts(value):
+#     if value is None:
+#         return ''
+#     if hasattr(value, 'strftime'):
+#         return value.strftime('%Y-%m-%d %H:%M:%S')
+#     return str(value).strip()
+
+
+# def _fmt_ledger_qty(value):
+#     try:
+#         num = float(value or 0)
+#         if not math.isfinite(num) or num == 0:
+#             return '0', 'zero'
+#         body = str(int(num)) if num.is_integer() else f"{num:g}"
+#         if num > 0:
+#             return f"+{body}", 'pos'
+#         return body, 'neg'
+#     except (TypeError, ValueError):
+#         return str(value or '0'), 'zero'
+
+
+# @app.route('/ledger', methods=['GET'])
+# def ledger():
+#     q = (request.args.get('q') or '').strip()
+#     txn_type_filter = (request.args.get('type') or '').strip().upper()
+#     loc_filter_id = _parse_optional_int(request.args.get('location_id'))
+#     try:
+#         limit = int(request.args.get('limit') or 200)
+#     except ValueError:
+#         limit = 200
+#     limit = max(10, min(limit, 1000))
+
+#     rows = []
+#     locations_list = []
+#     txn_types = []
+
+#     conn = get_conn()
+#     try:
+#         cur = conn.cursor()
+
+#         # Filter dropdown data
+#         cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
+#         locations_list = [dict(r) for r in cur.fetchall()]
+
+#         sl_cols = _get_table_columns(cur, 'stock_ledger')
+#         loc_cols = _get_table_columns(cur, 'locations')
+
+#         ts_expr = (
+#             "sl.when_ts" if 'when_ts' in sl_cols
+#             else ("sl.created_at" if 'created_at' in sl_cols else "''")
+#         )
+#         type_expr = (
+#             "COALESCE(sl.txn_type, '')" if 'txn_type' in sl_cols
+#             else ("COALESCE(sl.movement_type, '')" if 'movement_type' in sl_cols else "''")
+#         )
+
+#         if 'sku' in sl_cols and 'item_sku' in sl_cols:
+#             sku_expr = "COALESCE(NULLIF(sl.sku, ''), NULLIF(sl.item_sku, ''), '')"
+#         elif 'item_sku' in sl_cols:
+#             sku_expr = "COALESCE(sl.item_sku, '')"
+#         elif 'sku' in sl_cols:
+#             sku_expr = "COALESCE(sl.sku, '')"
+#         else:
+#             sku_expr = "''"
+
+#         if 'batch_no' in sl_cols and 'batch_id' in sl_cols:
+#             batch_expr = "COALESCE(NULLIF(sl.batch_no, ''), NULLIF(sl.batch_id, ''), '')"
+#         elif 'batch_no' in sl_cols:
+#             batch_expr = "COALESCE(sl.batch_no, '')"
+#         elif 'batch_id' in sl_cols:
+#             batch_expr = "COALESCE(sl.batch_id, '')"
+#         else:
+#             batch_expr = "''"
+
+#         ref_expr = "COALESCE(sl.reference, '')" if 'reference' in sl_cols else "''"
+#         user_expr = "COALESCE(sl.created_by, '')" if 'created_by' in sl_cols else "''"
+#         notes_expr = "COALESCE(sl.notes, '')" if 'notes' in sl_cols else "''"
+
+#         if 'txn_type' in sl_cols or 'movement_type' in sl_cols:
+#             cur.execute(f"""
+#                 SELECT DISTINCT UPPER({type_expr}) AS t
+#                 FROM stock_ledger sl
+#                 WHERE TRIM({type_expr}) <> ''
+#                 ORDER BY t ASC
+#             """)
+#             txn_types = [r['t'] for r in cur.fetchall() if r['t']]
+
+#         # Build dynamic JOINs for items and locations
+#         joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
+
+#         def _loc_label(alias):
+#             if 'code' in loc_cols:
+#                 return f"COALESCE(NULLIF({alias}.name, ''), NULLIF({alias}.code, ''), '')"
+#             return f"COALESCE({alias}.name, '')"
+
+#         loc_id_cols = []
+#         if 'location_id' in sl_cols:
+#             joins.append("LEFT JOIN locations l_main ON l_main.id = sl.location_id")
+#             loc_main_expr = _loc_label('l_main')
+#             loc_id_sel = "sl.location_id AS location_id"
+#             loc_id_cols.append('sl.location_id')
+#         else:
+#             loc_main_expr = "''"
+#             loc_id_sel = "NULL AS location_id"
+
+#         if 'from_location_id' in sl_cols:
+#             joins.append("LEFT JOIN locations l_from ON l_from.id = sl.from_location_id")
+#             loc_from_expr = _loc_label('l_from')
+#             loc_id_cols.append('sl.from_location_id')
+#         else:
+#             loc_from_expr = "''"
+
+#         if 'to_location_id' in sl_cols:
+#             joins.append("LEFT JOIN locations l_to ON l_to.id = sl.to_location_id")
+#             loc_to_expr = _loc_label('l_to')
+#             loc_id_cols.append('sl.to_location_id')
+#         else:
+#             loc_to_expr = "''"
+
+#         # Parameterized filters
+#         where_clauses = []
+#         params = []
+
+#         if q:
+#             like_val = f"%{q}%"
+#             search_cols = [sku_expr, "COALESCE(i.name, '')", ref_expr, batch_expr, user_expr, notes_expr]
+#             where_clauses.append("(" + " OR ".join(f"{col} LIKE ?" for col in search_cols) + ")")
+#             params.extend([like_val] * len(search_cols))
+
+#         if txn_type_filter:
+#             where_clauses.append(f"UPPER({type_expr}) = ?")
+#             params.append(txn_type_filter)
+
+#         if loc_filter_id is not None and loc_id_cols:
+#             where_clauses.append("(" + " OR ".join(f"{col} = ?" for col in loc_id_cols) + ")")
+#             params.extend([loc_filter_id] * len(loc_id_cols))
+
+#         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+#         order_parts = []
+#         if 'when_ts' in sl_cols or 'created_at' in sl_cols:
+#             order_parts.append(f"{ts_expr} DESC")
+#         if 'id' in sl_cols:
+#             order_parts.append("sl.id DESC")
+#         order_sql = ("ORDER BY " + ", ".join(order_parts)) if order_parts else ""
+
+#         cur.execute(f"""
+#             SELECT {ts_expr} AS created_at,
+#                    {type_expr} AS movement_type,
+#                    {sku_expr} AS sku,
+#                    COALESCE(NULLIF(i.name, ''), '') AS item_name,
+#                    COALESCE(NULLIF(i.unit, ''), '') AS unit,
+#                    sl.qty AS qty,
+#                    {batch_expr} AS batch_no,
+#                    {ref_expr} AS reference,
+#                    {user_expr} AS username,
+#                    {notes_expr} AS notes,
+#                    {loc_id_sel},
+#                    {loc_main_expr} AS loc_main,
+#                    {loc_from_expr} AS loc_from,
+#                    {loc_to_expr} AS loc_to
+#             FROM stock_ledger sl
+#             {' '.join(joins)}
+#             {where_sql}
+#             {order_sql}
+#             LIMIT ?
+#         """, (*params, limit))
+
+#         for r in cur.fetchall():
+#             loc_from = r['loc_from'] or ''
+#             loc_to = r['loc_to'] or ''
+#             loc_main = r['loc_main'] or ''
+
+#             if loc_from and loc_to and loc_from != loc_to:
+#                 location_display = f"{loc_from} → {loc_to}"
+#             else:
+#                 location_display = loc_main or loc_to or loc_from or ''
+
+#             qty_display, qty_sign = _fmt_ledger_qty(r['qty'])
+
+#             rows.append({
+#                 'created_at': _fmt_ledger_ts(r['created_at']),
+#                 'movement_type': (r['movement_type'] or '').upper(),
+#                 'sku': r['sku'] or '',
+#                 'item_name': r['item_name'] or '',
+#                 'unit': r['unit'] or '',
+#                 'location_id': r['location_id'],
+#                 'location': location_display,
+#                 'batch_no': r['batch_no'] or '',
+#                 'qty': r['qty'],
+#                 'qty_display': qty_display,
+#                 'qty_sign': qty_sign,
+#                 'reference': r['reference'] or '',
+#                 'username': r['username'] or '',
+#                 'notes': r['notes'] or '',
+#             })
+#     except Exception:
+#         app.logger.exception("Failed to load ledger")
+#         rows = []
+#     finally:
+#         conn.close()
+
+#     return render_template(
+#         'ledger.html',
+#         rows=rows,
+#         locations=locations_list,
+#         txn_types=txn_types,
+#         filters={
+#             'q': q,
+#             'type': txn_type_filter,
+#             'location_id': loc_filter_id or '',
+#             'limit': limit,
+#         },
+#         user=session.get('username'),
+#         csrf_token=generate_csrf()
+#     )
+
+
+
 def _fmt_ledger_ts(value):
     if value is None:
         return ''
@@ -5989,15 +8281,37 @@ def _fmt_ledger_ts(value):
     return str(value).strip()
 
 
-def _fmt_ledger_qty(value):
+def _fmt_ledger_num(value):
     try:
         num = float(value or 0)
-        if not math.isfinite(num) or num == 0:
+        if not math.isfinite(num):
+            return '0'
+        rounded = round(num, 4)
+        if rounded == 0:
+            return '0'
+        if rounded.is_integer():
+            return f"{int(rounded):,}"
+        return f"{rounded:,.4f}".rstrip('0').rstrip('.')
+    except (TypeError, ValueError):
+        return str(value or '0')
+
+
+def _fmt_ledger_qty(value, movement_type=''):
+    mtype = (movement_type or '').upper()
+    try:
+        num = float(value or 0)
+        if not math.isfinite(num):
             return '0', 'zero'
-        body = str(int(num)) if num.is_integer() else f"{num:g}"
-        if num > 0:
+        rounded = round(num, 4)
+        if rounded == 0:
+            return '0', 'zero'
+        body = _fmt_ledger_num(abs(rounded))
+        # Single-entry TRANSFER moves stock without changing total inventory
+        if mtype == 'TRANSFER':
+            return f"⇄ {body}", 'move'
+        if rounded > 0:
             return f"+{body}", 'pos'
-        return body, 'neg'
+        return f"-{body}", 'neg'
     except (TypeError, ValueError):
         return str(value or '0'), 'zero'
 
@@ -6016,26 +8330,41 @@ def ledger():
     rows = []
     locations_list = []
     txn_types = []
+    load_error = False
+    summary = {
+        'entry_count': 0,
+        'received': '0',
+        'issued': '0',
+        'transferred': '0',
+        'transferred_sub': '0 moved',
+        'net': '0',
+        'net_sign': 'zero',
+    }
 
     conn = get_conn()
     try:
         cur = conn.cursor()
 
-        # Filter dropdown data
-        cur.execute("SELECT id, name FROM locations ORDER BY name ASC")
-        locations_list = [dict(r) for r in cur.fetchall()]
-
         sl_cols = _get_table_columns(cur, 'stock_ledger')
         loc_cols = _get_table_columns(cur, 'locations')
+
+        code_sel = "code," if 'code' in loc_cols else "'' AS code,"
+        cur.execute(f"SELECT id, {code_sel} name FROM locations ORDER BY LOWER(name) ASC")
+        locations_list = [dict(r) for r in cur.fetchall()]
 
         ts_expr = (
             "sl.when_ts" if 'when_ts' in sl_cols
             else ("sl.created_at" if 'created_at' in sl_cols else "''")
         )
-        type_expr = (
-            "COALESCE(sl.txn_type, '')" if 'txn_type' in sl_cols
-            else ("COALESCE(sl.movement_type, '')" if 'movement_type' in sl_cols else "''")
-        )
+
+        if 'txn_type' in sl_cols and 'movement_type' in sl_cols:
+            type_expr = "COALESCE(NULLIF(sl.txn_type, ''), NULLIF(sl.movement_type, ''), '')"
+        elif 'txn_type' in sl_cols:
+            type_expr = "COALESCE(sl.txn_type, '')"
+        elif 'movement_type' in sl_cols:
+            type_expr = "COALESCE(sl.movement_type, '')"
+        else:
+            type_expr = "''"
 
         if 'sku' in sl_cols and 'item_sku' in sl_cols:
             sku_expr = "COALESCE(NULLIF(sl.sku, ''), NULLIF(sl.item_sku, ''), '')"
@@ -6068,7 +8397,11 @@ def ledger():
             """)
             txn_types = [r['t'] for r in cur.fetchall() if r['t']]
 
-        # Build dynamic JOINs for items and locations
+        # Keep an active query-string type selectable even on an empty DB
+        if txn_type_filter and txn_type_filter not in txn_types:
+            txn_types = sorted(set(txn_types + [txn_type_filter]))
+
+        # Dynamic JOINs for items and locations
         joins = [f"LEFT JOIN items i ON i.sku = {sku_expr}"]
 
         def _loc_label(alias):
@@ -6076,27 +8409,27 @@ def ledger():
                 return f"COALESCE(NULLIF({alias}.name, ''), NULLIF({alias}.code, ''), '')"
             return f"COALESCE({alias}.name, '')"
 
-        loc_id_cols = []
-        if 'location_id' in sl_cols:
+        has_main = 'location_id' in sl_cols
+        has_from = 'from_location_id' in sl_cols
+        has_to = 'to_location_id' in sl_cols
+
+        if has_main:
             joins.append("LEFT JOIN locations l_main ON l_main.id = sl.location_id")
             loc_main_expr = _loc_label('l_main')
             loc_id_sel = "sl.location_id AS location_id"
-            loc_id_cols.append('sl.location_id')
         else:
             loc_main_expr = "''"
             loc_id_sel = "NULL AS location_id"
 
-        if 'from_location_id' in sl_cols:
+        if has_from:
             joins.append("LEFT JOIN locations l_from ON l_from.id = sl.from_location_id")
             loc_from_expr = _loc_label('l_from')
-            loc_id_cols.append('sl.from_location_id')
         else:
             loc_from_expr = "''"
 
-        if 'to_location_id' in sl_cols:
+        if has_to:
             joins.append("LEFT JOIN locations l_to ON l_to.id = sl.to_location_id")
             loc_to_expr = _loc_label('l_to')
-            loc_id_cols.append('sl.to_location_id')
         else:
             loc_to_expr = "''"
 
@@ -6114,11 +8447,83 @@ def ledger():
             where_clauses.append(f"UPPER({type_expr}) = ?")
             params.append(txn_type_filter)
 
-        if loc_filter_id is not None and loc_id_cols:
-            where_clauses.append("(" + " OR ".join(f"{col} = ?" for col in loc_id_cols) + ")")
-            params.extend([loc_filter_id] * len(loc_id_cols))
+        # Accurate location filter for double-entry TRANSFER_OUT / TRANSFER_IN rows:
+        # match strictly on sl.location_id when present; only check from/to columns
+        # for single-entry TRANSFER rows or legacy rows where sl.location_id is NULL.
+        if loc_filter_id is not None:
+            loc_conds = []
+            fallback_cols = [c for c, ok in (('sl.from_location_id', has_from), ('sl.to_location_id', has_to)) if ok]
+            if has_main:
+                loc_conds.append("sl.location_id = ?")
+                params.append(loc_filter_id)
+                if fallback_cols:
+                    fb_or = " OR ".join(f"{c} = ?" for c in fallback_cols)
+                    loc_conds.append(f"(UPPER({type_expr}) = 'TRANSFER' AND ({fb_or}))")
+                    params.extend([loc_filter_id] * len(fallback_cols))
+                    loc_conds.append(f"(sl.location_id IS NULL AND ({fb_or}))")
+                    params.extend([loc_filter_id] * len(fallback_cols))
+            elif fallback_cols:
+                for c in fallback_cols:
+                    loc_conds.append(f"{c} = ?")
+                    params.append(loc_filter_id)
+
+            if loc_conds:
+                where_clauses.append("(" + " OR ".join(loc_conds) + ")")
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+        # Accurate KPI totals over ALL matching rows (not truncated by LIMIT)
+        cur.execute(f"""
+            SELECT COUNT(*) AS entry_count,
+                   COALESCE(SUM(CASE WHEN UPPER({type_expr}) = 'RECEIVE' THEN ABS(sl.qty) ELSE 0 END), 0) AS total_received,
+                   COALESCE(SUM(CASE WHEN UPPER({type_expr}) = 'ISSUE' THEN ABS(sl.qty) ELSE 0 END), 0) AS total_issued,
+                   COALESCE(SUM(CASE WHEN UPPER({type_expr}) = 'TRANSFER_IN' THEN ABS(sl.qty) ELSE 0 END), 0) AS transfer_in,
+                   COALESCE(SUM(CASE WHEN UPPER({type_expr}) = 'TRANSFER_OUT' THEN ABS(sl.qty) ELSE 0 END), 0) AS transfer_out,
+                   COALESCE(SUM(CASE WHEN UPPER({type_expr}) = 'TRANSFER' THEN ABS(sl.qty) ELSE 0 END), 0) AS transfer_single,
+                   COALESCE(SUM(sl.qty), 0) AS net_movement
+            FROM stock_ledger sl
+            {' '.join(joins)}
+            {where_sql}
+        """, tuple(params))
+        agg = cur.fetchone()
+        if agg:
+            t_in = float(agg['transfer_in'] or 0)
+            t_out = float(agg['transfer_out'] or 0)
+            t_single = float(agg['transfer_single'] or 0)
+
+            if loc_filter_id is not None:
+                transferred_val = t_in + t_out + t_single
+                parts = []
+                if t_in > 0:
+                    parts.append(f"+{_fmt_ledger_num(t_in)} in")
+                if t_out > 0:
+                    parts.append(f"-{_fmt_ledger_num(t_out)} out")
+                if t_single > 0:
+                    parts.append(f"⇄ {_fmt_ledger_num(t_single)} single")
+                transferred_sub = " · ".join(parts) if parts else "No bin transfers"
+            elif txn_type_filter == 'TRANSFER_OUT':
+                transferred_val = t_out
+                transferred_sub = "Outgoing legs only"
+            elif txn_type_filter == 'TRANSFER_IN':
+                transferred_val = t_in
+                transferred_sub = "Incoming legs only"
+            else:
+                # Globally count only the IN leg of double-entry pairs (+ single-entry rows)
+                transferred_val = t_in + t_single
+                transferred_sub = "Nets to 0 globally" if t_in > 0 else "Single-entry moves"
+
+            net_val = float(agg['net_movement'] or 0)
+            net_display, net_sign = _fmt_ledger_qty(net_val)
+
+            summary = {
+                'entry_count': int(agg['entry_count'] or 0),
+                'received': _fmt_ledger_num(agg['total_received']),
+                'issued': _fmt_ledger_num(agg['total_issued']),
+                'transferred': _fmt_ledger_num(transferred_val),
+                'transferred_sub': transferred_sub,
+                'net': net_display,
+                'net_sign': net_sign,
+            }
 
         order_parts = []
         if 'when_ts' in sl_cols or 'created_at' in sl_cols:
@@ -6150,34 +8555,56 @@ def ledger():
         """, (*params, limit))
 
         for r in cur.fetchall():
+            mtype = (r['movement_type'] or '').upper()
             loc_from = r['loc_from'] or ''
             loc_to = r['loc_to'] or ''
             loc_main = r['loc_main'] or ''
+            location_sub = ''
 
-            if loc_from and loc_to and loc_from != loc_to:
+            if mtype == 'TRANSFER_OUT':
+                location_display = loc_main or loc_from or ''
+                if loc_to and loc_to != location_display:
+                    location_sub = f"→ {loc_to}"
+            elif mtype == 'TRANSFER_IN':
+                location_display = loc_main or loc_to or ''
+                if loc_from and loc_from != location_display:
+                    location_sub = f"← {loc_from}"
+            elif loc_from and loc_to and loc_from != loc_to:
                 location_display = f"{loc_from} → {loc_to}"
             else:
                 location_display = loc_main or loc_to or loc_from or ''
 
-            qty_display, qty_sign = _fmt_ledger_qty(r['qty'])
+            ref_val = r['reference'] or ''
+            raw_notes = (r['notes'] or '').strip()
+            # Suppress auto-generated boilerplate notes that duplicate the route/ref columns
+            hide_notes = (
+                not raw_notes
+                or raw_notes == f"GRN {ref_val}"
+                or raw_notes == f"Delivery {ref_val}"
+                or (ref_val and raw_notes.startswith(f"Transfer {ref_val}:"))
+            )
+
+            qty_display, qty_sign = _fmt_ledger_qty(r['qty'], movement_type=mtype)
 
             rows.append({
                 'created_at': _fmt_ledger_ts(r['created_at']),
-                'movement_type': (r['movement_type'] or '').upper(),
+                'movement_type': mtype,
                 'sku': r['sku'] or '',
                 'item_name': r['item_name'] or '',
                 'unit': r['unit'] or '',
                 'location_id': r['location_id'],
                 'location': location_display,
+                'location_sub': location_sub,
                 'batch_no': r['batch_no'] or '',
                 'qty': r['qty'],
                 'qty_display': qty_display,
                 'qty_sign': qty_sign,
-                'reference': r['reference'] or '',
+                'reference': ref_val,
                 'username': r['username'] or '',
-                'notes': r['notes'] or '',
+                'notes': '' if hide_notes else raw_notes,
             })
     except Exception:
+        load_error = True
         app.logger.exception("Failed to load ledger")
         rows = []
     finally:
@@ -6188,6 +8615,8 @@ def ledger():
         rows=rows,
         locations=locations_list,
         txn_types=txn_types,
+        summary=summary,
+        load_error=load_error,
         filters={
             'q': q,
             'type': txn_type_filter,
@@ -6197,8 +8626,6 @@ def ledger():
         user=session.get('username'),
         csrf_token=generate_csrf()
     )
-
-
 
 # @app.route('/ledger')
 # def ledger():
@@ -7149,6 +9576,859 @@ def api_location_stock(code):
     finally:
         conn.close()
 
+
+import math
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from flask import abort, jsonify, render_template, request, send_file, session
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+# Policy flags for /api/transfer
+DOUBLE_ENTRY_LEDGER = True       # True: writes TRANSFER_OUT (-qty) & TRANSFER_IN (+qty) rows
+                                 # False: writes a single TRANSFER row (+qty) with from/to columns
+ALLOW_NEGATIVE_TRANSFER = True   # Set False if every bin balance is strictly seeded in stock_ledger
+
+
+def ensure_transfer_tables():
+    conn = get_conn()
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS transfers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transfer_no TEXT UNIQUE NOT NULL,
+                order_ref TEXT,
+                transfer_mode TEXT DEFAULT 'bin',
+                reason TEXT,
+                from_location_id INTEGER,
+                from_location TEXT,
+                to_location_id INTEGER,
+                to_location TEXT,
+                vehicle_id INTEGER,
+                vehicle_reg TEXT,
+                driver_id INTEGER,
+                driver_name TEXT,
+                driver_phone TEXT,
+                turnboy_id INTEGER,
+                turnboy_name TEXT,
+                turnboy_phone TEXT,
+                remarks TEXT,
+                created_by TEXT,
+                confirmed INTEGER DEFAULT 1,
+                confirmed_at DATETIME,
+                document_path TEXT,
+                created_at DATETIME DEFAULT (datetime('now')),
+                updated_at DATETIME DEFAULT (datetime('now'))
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS transfer_lines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transfer_id INTEGER NOT NULL,
+                sku TEXT NOT NULL,
+                item_sku TEXT,
+                qty REAL NOT NULL,
+                unit TEXT,
+                from_location_id INTEGER,
+                from_location TEXT,
+                to_location_id INTEGER,
+                to_location TEXT,
+                batch_no TEXT,
+                batch_id TEXT,
+                expiry TEXT,
+                line_notes TEXT,
+                FOREIGN KEY (transfer_id) REFERENCES transfers(id) ON DELETE CASCADE
+            )
+        """)
+        conn.commit()
+    except Exception:
+        app.logger.exception("Failed to ensure transfer tables")
+    finally:
+        conn.close()
+
+
+ensure_transfer_tables()
+
+
+def _generate_transfer_no():
+    """Allocates sequential TRF-YYYYMMDD-0001 on a short standalone connection."""
+    today = datetime.now(timezone.utc).strftime('%Y%m%d')
+    prefix = f"TRF-{today}-"
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT transfer_no FROM transfers WHERE transfer_no LIKE ? ORDER BY transfer_no DESC LIMIT 1",
+            (f"{prefix}%",)
+        )
+        row = cur.fetchone()
+        next_num = 1
+        if row and row['transfer_no']:
+            tail = str(row['transfer_no']).rsplit('-', 1)[-1]
+            if tail.isascii() and tail.isdigit():
+                next_num = int(tail) + 1
+        return f"{prefix}{next_num:04d}"
+    finally:
+        conn.close()
+
+
+def _compute_stock_by_location(cur, sl_cols):
+    """
+    Returns {sku: {str(location_id): normalized_qty}} derived from stock_ledger
+    when location_id and qty exist. Fails softly if ledger uses a different schema.
+    """
+    if not sl_cols or 'qty' not in sl_cols or 'location_id' not in sl_cols:
+        return {}
+    sku_col = 'item_sku' if 'item_sku' in sl_cols else ('sku' if 'sku' in sl_cols else None)
+    if not sku_col:
+        return {}
+
+    stock_map = {}
+    try:
+        cur.execute(f"""
+            SELECT {sku_col} AS sku, location_id, SUM(qty) AS bal
+            FROM stock_ledger
+            WHERE location_id IS NOT NULL AND {sku_col} IS NOT NULL AND {sku_col} != ''
+            GROUP BY {sku_col}, location_id
+        """)
+        for r in cur.fetchall():
+            sku = str(r['sku'])
+            loc_key = str(r['location_id'])
+            try:
+                bal = _normalize_qty(r['bal'] or 0)
+            except (TypeError, ValueError):
+                continue
+            stock_map.setdefault(sku, {})[loc_key] = bal
+    except Exception:
+        app.logger.debug("Could not compute per-location stock from stock_ledger", exc_info=True)
+    return stock_map
+
+
+# -------------------------------------------------------------------
+# Stock Transfer PDF generator
+# -------------------------------------------------------------------
+def generate_pdf_for_transfer(
+    transfer_no, order_ref, transfer_mode, reason,
+    from_location, to_location, remarks, lines,
+    prepared_by='web', vehicle_reg='',
+    driver_name='', driver_phone='',
+    turnboy_name='', turnboy_phone=''
+):
+    docs_dir = _get_docs_dir()
+    safe_no = SAFE_FILENAME_RE.sub('_', str(transfer_no or 'transfer'))
+    pdf_path = os.path.join(docs_dir, f"{safe_no}.pdf")
+
+    c = canvas.Canvas(pdf_path, pagesize=A4)
+    width, height = A4
+    left = 40
+    right = width - 40
+    now_str = datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    mode_label = "Inter-Warehouse Transfer" if transfer_mode == 'warehouse' else "Internal Bin-to-Bin Transfer"
+
+    def _person_label(name, phone):
+        if name and phone:
+            return f"{name} ({phone})"
+        return name or phone or '—'
+
+    def draw_header():
+        # Accent bar
+        c.setFillColor(colors.HexColor("#0891b2"))
+        c.rect(0, height - 10, width / 2, 10, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#6366f1"))
+        c.rect(width / 2, height - 10, width / 2, 10, stroke=0, fill=1)
+
+        c.setFillColor(colors.HexColor("#0f172a"))
+        c.setFont("Helvetica-Bold", 15)
+        c.drawString(left, height - 46, "Busia County Warehouse")
+        c.setFont("Helvetica-Bold", 10)
+        c.setFillColor(colors.HexColor("#0891b2"))
+        c.drawString(left, height - 62, "STOCK TRANSFER NOTE")
+
+        c.setFillColor(colors.HexColor("#334155"))
+        c.setFont("Helvetica", 9)
+        c.drawString(left, height - 78, f"Transfer No: {transfer_no or ''}")
+        c.drawString(left, height - 91, f"Reference: {order_ref or '—'}")
+
+        c.drawRightString(right, height - 46, f"Date: {now_str}")
+        c.drawRightString(right, height - 60, f"Type: {mode_label}")
+        if reason:
+            c.drawRightString(right, height - 74, _fit_text(c, f"Reason: {reason}", "Helvetica", 9, 240))
+
+        # Origin -> Destination strip
+        box_y = height - 134
+        c.setFillColor(colors.HexColor("#f1f5f9"))
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.roundRect(left, box_y, right - left, 32, 4, stroke=1, fill=1)
+
+        c.setFont("Helvetica-Bold", 7.5)
+        c.setFillColor(colors.HexColor("#0891b2"))
+        c.drawString(left + 12, box_y + 20, "FROM (ORIGIN)")
+        c.setFillColor(colors.HexColor("#6366f1"))
+        c.drawString(width / 2 + 24, box_y + 20, "TO (DESTINATION)")
+
+        c.setFont("Helvetica-Bold", 10)
+        c.setFillColor(colors.HexColor("#0f172a"))
+        c.drawString(left + 12, box_y + 7, _fit_text(c, from_location or 'Multiple bins', "Helvetica-Bold", 10, 210))
+        c.drawCentredString(width / 2, box_y + 11, "→")
+        c.drawString(width / 2 + 24, box_y + 7, _fit_text(c, to_location or 'Multiple bins', "Helvetica-Bold", 10, 210))
+
+    def draw_table_header(y_pos):
+        c.setFillColor(colors.HexColor("#0f172a"))
+        c.rect(left, y_pos - 6, right - left, 20, stroke=0, fill=1)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 8.5)
+        c.drawString(left + 6, y_pos, "SKU")
+        c.drawString(122, y_pos, "Item Description")
+        c.drawString(268, y_pos, "From → To")
+        c.drawString(410, y_pos, "Batch")
+        c.drawRightString(right - 6, y_pos, "Qty")
+        return y_pos - 22
+
+    draw_header()
+    y = draw_table_header(height - 158)
+    c.setStrokeColor(colors.HexColor("#e2e8f0"))
+
+    total_qty = 0.0
+    line_items = list(lines or [])
+    for idx, ln in enumerate(line_items):
+        if y < 140:
+            c.showPage()
+            draw_header()
+            y = draw_table_header(height - 158)
+            c.setStrokeColor(colors.HexColor("#e2e8f0"))
+
+        if idx % 2 == 1:
+            c.setFillColor(colors.HexColor("#f8fafc"))
+            c.rect(left, y - 6, right - left, 18, stroke=0, fill=1)
+
+        sku = ln.get('sku') or ln.get('item_sku') or ''
+        name = ln.get('name') or sku
+        route_str = f"{ln.get('from_location') or '—'} → {ln.get('to_location') or '—'}"
+        batch = ln.get('batch_no') or ln.get('batch_id') or '—'
+        try:
+            total_qty += float(ln.get('qty') or 0)
+        except (TypeError, ValueError):
+            pass
+        qty_display = f"{_fmt_qty(ln.get('qty'))} {ln.get('unit') or ''}".strip()
+
+        c.setFillColor(colors.HexColor("#0f172a"))
+        c.setFont("Helvetica", 8)
+        c.drawString(left + 6, y, _fit_text(c, sku, "Helvetica", 8, 72))
+        c.drawString(122, y, _fit_text(c, name, "Helvetica", 8, 140))
+        c.drawString(268, y, _fit_text(c, route_str, "Helvetica", 8, 136))
+        c.drawString(410, y, _fit_text(c, batch, "Helvetica", 8, 68))
+        c.setFont("Helvetica-Bold", 8)
+        c.drawRightString(right - 6, y, _fit_text(c, qty_display, "Helvetica-Bold", 8, 66))
+        c.line(left, y - 6, right, y - 6)
+        y -= 18
+
+    # Totals bar
+    c.setFillColor(colors.HexColor("#eef2ff"))
+    c.rect(left, y - 4, right - left, 19, stroke=0, fill=1)
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(left + 6, y + 2, f"Total lines: {len(line_items)}")
+    c.drawRightString(right - 6, y + 2, f"Total units moved: {_fmt_qty(total_qty)}")
+    y -= 28
+
+    if y < 135:
+        c.showPage()
+        y = height - 60
+
+    c.setFont("Helvetica", 9)
+    if transfer_mode == 'warehouse' or vehicle_reg or driver_name or turnboy_name:
+        c.drawString(left, y, _fit_text(c, f"Driver: {_person_label(driver_name, driver_phone)}", "Helvetica", 9, 255))
+        c.drawString(305, y, _fit_text(c, f"Vehicle: {vehicle_reg or '—'}", "Helvetica", 9, right - 305))
+        y -= 16
+        c.drawString(left, y, _fit_text(c, f"Turnboy: {_person_label(turnboy_name, turnboy_phone)}", "Helvetica", 9, 255))
+        c.drawString(305, y, _fit_text(c, f"Prepared by: {prepared_by or 'web'}", "Helvetica", 9, right - 305))
+        y -= 16
+    else:
+        c.drawString(left, y, _fit_text(c, f"Prepared by: {prepared_by or 'web'}", "Helvetica", 9, 255))
+        y -= 16
+
+    if remarks:
+        c.drawString(left, y, _fit_text(c, f"Remarks: {remarks}", "Helvetica", 9, right - left))
+        y -= 18
+
+    y -= 22
+    c.setFont("Helvetica", 8.5)
+    c.drawString(left, y, "Dispatched by: ______________________     Received by: ______________________     Date: _____________")
+
+    c.save()
+    return pdf_path
+
+
+# -------------------------------------------------------------------
+# GET /transfer — render Stock Transfer page
+# -------------------------------------------------------------------
+@app.route('/transfer', methods=['GET'])
+def transfer():
+    items_list, locations_list, drivers_list, turnboys_list, vehicles_list = [], [], [], [], []
+    stock_by_loc = {}
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+
+        cur.execute("SELECT sku, name, unit, COALESCE(on_hand, 0) AS on_hand FROM items ORDER BY LOWER(name) ASC, LOWER(sku) ASC")
+        for r in cur.fetchall():
+            d = dict(r)
+            try:
+                d['on_hand'] = _normalize_qty(d['on_hand'] or 0)
+            except (TypeError, ValueError):
+                d['on_hand'] = 0
+            items_list.append(d)
+
+        loc_cols = _get_table_columns(cur, 'locations')
+        code_sel = "code," if 'code' in loc_cols else "'' AS code,"
+        cur.execute(f"SELECT id, {code_sel} name FROM locations ORDER BY LOWER(name) ASC")
+        locations_list = [dict(r) for r in cur.fetchall()]
+
+        sl_cols = _get_table_columns(cur, 'stock_ledger')
+        stock_by_loc = _compute_stock_by_location(cur, sl_cols)
+
+        d_cols = _get_table_columns(cur, 'drivers')
+        if d_cols:
+            phone_sel = "phone" if 'phone' in d_cols else "'' AS phone"
+            cur.execute(f"SELECT id, name, {phone_sel} FROM drivers ORDER BY LOWER(name) ASC")
+            drivers_list = [dict(r) for r in cur.fetchall()]
+
+        tb_cols = _get_table_columns(cur, 'turnboys')
+        if tb_cols:
+            tb_phone_sel = "phone" if 'phone' in tb_cols else "'' AS phone"
+            cur.execute(f"SELECT id, name, {tb_phone_sel} FROM turnboys ORDER BY LOWER(name) ASC")
+            turnboys_list = [dict(r) for r in cur.fetchall()]
+
+        v_cols = _get_table_columns(cur, 'vehicles')
+        if v_cols:
+            model_sel = "make_model" if 'make_model' in v_cols else "'' AS make_model"
+            cur.execute(f"SELECT id, reg_no, {model_sel} FROM vehicles ORDER BY LOWER(reg_no) ASC")
+            vehicles_list = [dict(r) for r in cur.fetchall()]
+    except Exception:
+        app.logger.exception("Failed to load transfer page data")
+    finally:
+        conn.close()
+
+    return render_template(
+        'transfer.html',
+        items=items_list,
+        locations=locations_list,
+        drivers=drivers_list,
+        turnboys=turnboys_list,
+        vehicles=vehicles_list,
+        stock_by_loc=stock_by_loc,
+        user=session.get('username'),
+        csrf_token=generate_csrf()
+    )
+
+
+# -------------------------------------------------------------------
+# POST /api/transfer — validate, persist transfer & paired ledger rows,
+# generate Transfer Note PDF
+# -------------------------------------------------------------------
+@app.route('/api/transfer', methods=['POST'])
+def api_transfer():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'status': 'error', 'message': 'Invalid JSON payload.'}), 400
+
+    transfer_mode = (_clean_str(data.get('transfer_mode')) or 'bin').lower()
+    if transfer_mode not in ('bin', 'warehouse'):
+        return jsonify({'status': 'error', 'message': 'Invalid transfer mode.'}), 400
+
+    order_ref = _clean_str(data.get('order_ref'))
+    reason = _clean_str(data.get('reason'))
+    remarks = _clean_str(data.get('remarks'))
+    username = _clean_str(session.get('username')) or 'web'
+    raw_lines = data.get('lines')
+
+    driver_id = _parse_optional_int(data.get('driver_id'))
+    driver_name = _clean_str(data.get('driver_name'))
+    driver_phone = _clean_str(data.get('driver_phone'))
+    turnboy_id = _parse_optional_int(data.get('turnboy_id'))
+    turnboy_name = _clean_str(data.get('turnboy_name'))
+    turnboy_phone = _clean_str(data.get('turnboy_phone'))
+    vehicle_id = _parse_optional_int(data.get('vehicle_id'))
+    vehicle_reg = _clean_str(data.get('vehicle_reg'))
+
+    if transfer_mode == 'bin':
+        driver_id = turnboy_id = vehicle_id = None
+        driver_name = driver_phone = turnboy_name = turnboy_phone = vehicle_reg = ''
+
+    if not isinstance(raw_lines, list) or len(raw_lines) == 0:
+        return jsonify({'status': 'error', 'message': 'At least one valid transfer line is required.'}), 400
+
+    # Step 1: Validate header route, lines, crew & stock on a read-only connection
+    normalized_lines = []
+    line_errors = {}
+    header_from_id, header_from_name = None, ''
+    header_to_id, header_to_name = None, ''
+    requested_by_bin = {}
+
+    read_conn = get_conn()
+    try:
+        cur = read_conn.cursor()
+        tr_cols = _get_table_columns(cur, 'transfers')
+        tl_cols = _get_table_columns(cur, 'transfer_lines')
+        sl_cols = _get_table_columns(cur, 'stock_ledger')
+        tb_cols = _get_table_columns(cur, 'turnboys')
+
+        stock_by_loc = _compute_stock_by_location(cur, sl_cols)
+
+        try:
+            header_from_id, header_from_name = _resolve_location(
+                cur, data.get('from_location_id'), data.get('from_location')
+            )
+            header_to_id, header_to_name = _resolve_location(
+                cur, data.get('to_location_id'), data.get('to_location')
+            )
+        except ValueError as loc_err:
+            return jsonify({'status': 'error', 'message': str(loc_err)}), 400
+
+        for idx, ln in enumerate(raw_lines):
+            errs = []
+            if not isinstance(ln, dict):
+                line_errors[str(idx)] = ['Invalid line item format']
+                continue
+
+            sku = _clean_str(ln.get('sku') or ln.get('item_sku'))
+            item_row = None
+            if not sku:
+                errs.append('SKU is required')
+            else:
+                cur.execute(
+                    "SELECT sku, name, unit, on_hand FROM items WHERE LOWER(sku) = LOWER(?)",
+                    (sku,)
+                )
+                item_row = cur.fetchone()
+                if item_row:
+                    sku = item_row['sku']
+                else:
+                    errs.append(f"SKU '{sku}' was not found in inventory")
+
+            raw_qty = ln.get('qty')
+            clean_qty = 0
+            if isinstance(raw_qty, bool) or raw_qty is None or _clean_str(raw_qty) == '':
+                errs.append('Quantity must be a valid number')
+            else:
+                try:
+                    qty = float(raw_qty)
+                    if not math.isfinite(qty) or qty <= 0:
+                        errs.append('Quantity must be greater than 0')
+                    else:
+                        clean_qty = _normalize_qty(qty)
+                        if clean_qty <= 0:
+                            errs.append('Quantity must be greater than 0')
+                except (TypeError, ValueError):
+                    errs.append('Quantity must be a valid number')
+
+            # Resolve line-specific or header-default origin & destination
+            ln_from_raw_id = ln.get('from_location_id')
+            ln_from_raw = ln.get('from_location')
+            ln_to_raw_id = ln.get('to_location_id')
+            ln_to_raw = ln.get('to_location')
+
+            from_id, from_name = header_from_id, header_from_name
+            to_id, to_name = header_to_id, header_to_name
+
+            if _clean_str(ln_from_raw_id) != '' or _clean_str(ln_from_raw) != '':
+                try:
+                    from_id, from_name = _resolve_location(cur, ln_from_raw_id, ln_from_raw)
+                except ValueError as e:
+                    errs.append(f"Origin: {e}")
+
+            if _clean_str(ln_to_raw_id) != '' or _clean_str(ln_to_raw) != '':
+                try:
+                    to_id, to_name = _resolve_location(cur, ln_to_raw_id, ln_to_raw)
+                except ValueError as e:
+                    errs.append(f"Destination: {e}")
+
+            if not from_id:
+                errs.append('Origin location (From) is required')
+            if not to_id:
+                errs.append('Destination location (To) is required')
+            if from_id and to_id and from_id == to_id:
+                errs.append('Origin and destination locations must be different')
+
+            expiry = _clean_str(ln.get('expiry')) or None
+            if expiry:
+                if not ISO_DATE_RE.match(expiry):
+                    errs.append('Expiry date must use YYYY-MM-DD format')
+                else:
+                    try:
+                        datetime.strptime(expiry, '%Y-%m-%d')
+                    except ValueError:
+                        errs.append('Expiry date is not a valid calendar date')
+
+            if not errs and not ALLOW_NEGATIVE_TRANSFER and stock_by_loc:
+                avail = float(stock_by_loc.get(sku, {}).get(str(from_id), 0))
+                key = (sku, from_id)
+                cumulative = requested_by_bin.get(key, 0.0) + float(clean_qty)
+                if cumulative > avail:
+                    errs.append(
+                        f"Insufficient stock for {sku} in {from_name} (available: {_fmt_qty(avail)})"
+                    )
+
+            if errs:
+                line_errors[str(idx)] = errs
+                continue
+
+            requested_by_bin[(sku, from_id)] = requested_by_bin.get((sku, from_id), 0.0) + float(clean_qty)
+            unit = (
+                _clean_str(ln.get('unit'))
+                or (item_row['unit'] if item_row and item_row['unit'] else 'pcs')
+            )
+            item_name = (item_row['name'] if item_row and item_row['name'] else sku)
+            batch_no = _clean_str(ln.get('batch_no') or ln.get('batch_id') or ln.get('batch')) or None
+            line_notes = _clean_str(ln.get('line_notes') or ln.get('notes')) or None
+
+            normalized_lines.append({
+                'sku': sku,
+                'item_sku': sku,
+                'name': item_name,
+                'qty': clean_qty,
+                'unit': unit,
+                'from_location_id': from_id,
+                'from_location': from_name,
+                'to_location_id': to_id,
+                'to_location': to_name,
+                'batch_no': batch_no,
+                'batch_id': batch_no,
+                'expiry': expiry,
+                'line_notes': line_notes,
+            })
+
+        # Resolve optional transit crew (warehouse mode)
+        if driver_id is not None:
+            cur.execute("SELECT name, phone FROM drivers WHERE id = ?", (driver_id,))
+            d = cur.fetchone()
+            if d:
+                driver_name = d['name']
+                driver_phone = driver_phone or (d['phone'] or '')
+            else:
+                driver_id = None
+
+        if turnboy_id is not None and tb_cols:
+            tb_phone_col = "phone" if 'phone' in tb_cols else "'' AS phone"
+            cur.execute(f"SELECT name, {tb_phone_col} FROM turnboys WHERE id = ?", (turnboy_id,))
+            tb = cur.fetchone()
+            if tb:
+                turnboy_name = tb['name']
+                turnboy_phone = turnboy_phone or (tb['phone'] or '')
+            else:
+                turnboy_id = None
+        elif not tb_cols:
+            turnboy_id = None
+
+        if vehicle_id is not None:
+            cur.execute("SELECT reg_no FROM vehicles WHERE id = ?", (vehicle_id,))
+            v = cur.fetchone()
+            if v:
+                vehicle_reg = v['reg_no']
+            else:
+                vehicle_id = None
+    except Exception:
+        app.logger.exception("Failed to validate transfer payload")
+        return jsonify({'status': 'error', 'message': 'Failed to validate transfer lines.'}), 500
+    finally:
+        read_conn.close()
+
+    if line_errors:
+        return jsonify({
+            'status': 'error',
+            'message': 'Please fix the highlighted transfer line errors.',
+            'errors': line_errors,
+        }), 400
+
+    if not normalized_lines:
+        return jsonify({'status': 'error', 'message': 'At least one valid transfer line is required.'}), 400
+
+    # Infer header summary labels if lines had custom overrides
+    unique_from = {(ln['from_location_id'], ln['from_location']) for ln in normalized_lines}
+    unique_to = {(ln['to_location_id'], ln['to_location']) for ln in normalized_lines}
+    summary_from_id, summary_from_name = (next(iter(unique_from)) if len(unique_from) == 1 else (header_from_id, 'Multiple bins'))
+    summary_to_id, summary_to_name = (next(iter(unique_to)) if len(unique_to) == 1 else (header_to_id, 'Multiple bins'))
+
+    # Step 2 & 3: Allocate transfer_no and persist atomically (retry up to 3x on rare number collision)
+    transfer_id = None
+    transfer_no = None
+    for attempt in range(3):
+        try:
+            transfer_no = _generate_transfer_no()
+        except sqlite3.OperationalError:
+            app.logger.exception("Could not allocate transfer sequence")
+            return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+
+        conn = get_conn()
+        try:
+            cur = conn.cursor()
+
+            tr_data = {}
+            for col_name, col_val in (
+                ('transfer_no', transfer_no),
+                ('order_ref', order_ref or transfer_no),
+                ('transfer_mode', transfer_mode),
+                ('reason', reason),
+                ('from_location_id', summary_from_id),
+                ('from_location', summary_from_name),
+                ('to_location_id', summary_to_id),
+                ('to_location', summary_to_name),
+                ('vehicle_id', vehicle_id),
+                ('vehicle_reg', vehicle_reg),
+                ('driver_id', driver_id),
+                ('driver_name', driver_name),
+                ('driver_phone', driver_phone),
+                ('turnboy_id', turnboy_id),
+                ('turnboy_name', turnboy_name),
+                ('turnboy_phone', turnboy_phone),
+                ('remarks', remarks),
+                ('created_by', username),
+                ('confirmed', 1),
+            ):
+                if col_name in tr_cols:
+                    tr_data[col_name] = col_val
+
+            tr_cols_list = list(tr_data.keys())
+            tr_vals_sql = ['?' for _ in tr_cols_list]
+            for ts_col in ('confirmed_at', 'created_at', 'updated_at'):
+                if ts_col in tr_cols:
+                    tr_cols_list.append(ts_col)
+                    tr_vals_sql.append("datetime('now')")
+
+            cur.execute(
+                f"INSERT INTO transfers ({', '.join(tr_cols_list)}) VALUES ({', '.join(tr_vals_sql)})",
+                tuple(tr_data.values())
+            )
+            transfer_id = cur.lastrowid
+
+            def _insert_ledger_row(ln, qty_signed, txn_type, loc_id, note_text):
+                sl_data = {}
+                if 'sku' in sl_cols:
+                    sl_data['sku'] = ln['sku']
+                if 'item_sku' in sl_cols:
+                    sl_data['item_sku'] = ln['item_sku']
+                if 'qty' in sl_cols:
+                    sl_data['qty'] = qty_signed
+                if 'txn_type' in sl_cols:
+                    sl_data['txn_type'] = txn_type
+                if 'movement_type' in sl_cols:
+                    sl_data['movement_type'] = txn_type
+                if 'location_id' in sl_cols and loc_id is not None:
+                    sl_data['location_id'] = loc_id
+                if 'from_location_id' in sl_cols:
+                    sl_data['from_location_id'] = ln['from_location_id']
+                if 'to_location_id' in sl_cols:
+                    sl_data['to_location_id'] = ln['to_location_id']
+                if 'reference' in sl_cols:
+                    sl_data['reference'] = transfer_no
+                if 'batch_no' in sl_cols:
+                    sl_data['batch_no'] = ln['batch_no']
+                if 'batch_id' in sl_cols:
+                    sl_data['batch_id'] = ln['batch_id']
+                if 'created_by' in sl_cols:
+                    sl_data['created_by'] = username
+                if 'notes' in sl_cols:
+                    sl_data['notes'] = note_text
+
+                sl_cols_list = list(sl_data.keys())
+                sl_vals_sql = ['?' for _ in sl_cols_list]
+                if 'when_ts' in sl_cols:
+                    sl_cols_list.append('when_ts')
+                    sl_vals_sql.append("datetime('now')")
+                if 'created_at' in sl_cols:
+                    sl_cols_list.append('created_at')
+                    sl_vals_sql.append("datetime('now')")
+
+                cur.execute(
+                    f"INSERT INTO stock_ledger ({', '.join(sl_cols_list)}) VALUES ({', '.join(sl_vals_sql)})",
+                    tuple(sl_data.values())
+                )
+
+            for ln in normalized_lines:
+                tl_data = {'transfer_id': transfer_id}
+                for col_name, col_val in (
+                    ('sku', ln['sku']),
+                    ('item_sku', ln['item_sku']),
+                    ('qty', ln['qty']),
+                    ('unit', ln['unit']),
+                    ('from_location_id', ln['from_location_id']),
+                    ('from_location', ln['from_location']),
+                    ('to_location_id', ln['to_location_id']),
+                    ('to_location', ln['to_location']),
+                    ('batch_no', ln['batch_no']),
+                    ('batch_id', ln['batch_id']),
+                    ('expiry', ln['expiry']),
+                    ('line_notes', ln['line_notes']),
+                ):
+                    if col_name in tl_cols:
+                        tl_data[col_name] = col_val
+
+                cur.execute(
+                    f"INSERT INTO transfer_lines ({', '.join(tl_data.keys())}) VALUES ({', '.join('?' for _ in tl_data)})",
+                    tuple(tl_data.values())
+                )
+
+                move_qty = abs(ln['qty'])
+                if DOUBLE_ENTRY_LEDGER:
+                    _insert_ledger_row(
+                        ln, -move_qty, 'TRANSFER_OUT', ln['from_location_id'],
+                        f"Transfer {transfer_no}: out to {ln['to_location']}"
+                    )
+                    _insert_ledger_row(
+                        ln, move_qty, 'TRANSFER_IN', ln['to_location_id'],
+                        f"Transfer {transfer_no}: in from {ln['from_location']}"
+                    )
+                else:
+                    _insert_ledger_row(
+                        ln, move_qty, 'TRANSFER', ln['to_location_id'],
+                        f"Transfer {transfer_no}: {ln['from_location']} -> {ln['to_location']}"
+                    )
+
+            conn.commit()
+            break
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            if attempt == 2:
+                app.logger.exception("Transfer number collision persisted after retries")
+                return jsonify({'status': 'error', 'message': 'Could not generate a unique transfer number. Please retry.'}), 409
+        except sqlite3.OperationalError:
+            conn.rollback()
+            app.logger.exception("Database busy while saving transfer")
+            return jsonify({'status': 'error', 'message': 'Database was busy, please try again.'}), 503
+        except Exception:
+            conn.rollback()
+            app.logger.exception("Failed to process stock transfer")
+            return jsonify({'status': 'error', 'message': 'Failed to process stock transfer.'}), 500
+        finally:
+            conn.close()
+
+    # Step 4: Generate Transfer Note PDF AFTER commit & close
+    pdf_path = None
+    final_ref = order_ref or transfer_no
+    try:
+        pdf_path = generate_pdf_for_transfer(
+            transfer_no, final_ref, transfer_mode, reason,
+            summary_from_name, summary_to_name, remarks, normalized_lines,
+            prepared_by=username, vehicle_reg=vehicle_reg,
+            driver_name=driver_name, driver_phone=driver_phone,
+            turnboy_name=turnboy_name, turnboy_phone=turnboy_phone
+        )
+        if pdf_path:
+            conn2 = get_conn()
+            try:
+                conn2.execute("UPDATE transfers SET document_path = ? WHERE id = ?", (pdf_path, transfer_id))
+                conn2.commit()
+            finally:
+                conn2.close()
+    except Exception:
+        app.logger.exception("PDF generation failed for transfer %s", transfer_id)
+
+    return jsonify({
+        'status': 'ok',
+        'transfer_id': transfer_id,
+        'transfer_no': transfer_no,
+        'order_ref': final_ref,
+        'from_location': summary_from_name,
+        'to_location': summary_to_name,
+        'pdf_generated': bool(pdf_path),
+    }), 200
+
+
+# -------------------------------------------------------------------
+# GET /transfer/<id>/pdf — download stored Transfer Note PDF
+# -------------------------------------------------------------------
+@app.route('/transfer/<int:transfer_id>/pdf')
+def download_transfer_pdf(transfer_id):
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT document_path, transfer_no FROM transfers WHERE id = ?", (transfer_id,))
+        row = cur.fetchone()
+    finally:
+        conn.close()
+
+    if not row or not row['document_path']:
+        abort(404)
+
+    docs_root = os.path.realpath(_get_docs_dir())
+    real_path = os.path.realpath(row['document_path'])
+    try:
+        in_docs_dir = os.path.commonpath([docs_root, real_path]) == docs_root
+    except ValueError:
+        in_docs_dir = False
+
+    if not in_docs_dir or not real_path.lower().endswith('.pdf') or not os.path.isfile(real_path):
+        abort(404)
+
+    safe_name = SAFE_FILENAME_RE.sub('_', str(row['transfer_no'] or transfer_id))
+    return send_file(
+        real_path,
+        mimetype='application/pdf',
+        as_attachment=False,
+        download_name=f"{safe_name}.pdf"
+    )
+
+
+# -------------------------------------------------------------------
+# GET /transfer/<transfer_no> — printable HTML Transfer Note
+# -------------------------------------------------------------------
+@app.route('/transfer/<string:transfer_no>')
+def print_transfer_note(transfer_no):
+    transfer_no = _clean_str(transfer_no)
+    if not transfer_no:
+        abort(404)
+
+    tx = None
+    lines = []
+    db_failed = False
+
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM transfers WHERE LOWER(transfer_no) = LOWER(?)", (transfer_no,))
+        tx_row = cur.fetchone()
+        if tx_row:
+            tx = dict(tx_row)
+
+            cur.execute("""
+                SELECT tl.sku,
+                       COALESCE(NULLIF(i.name, ''), tl.sku) AS name,
+                       tl.qty,
+                       COALESCE(NULLIF(tl.unit, ''), i.unit, 'pcs') AS unit,
+                       COALESCE(NULLIF(lf.name, ''), tl.from_location, '') AS from_location,
+                       COALESCE(NULLIF(lt.name, ''), tl.to_location, '') AS to_location,
+                       COALESCE(NULLIF(tl.batch_no, ''), tl.batch_id, '') AS batch_id,
+                       COALESCE(tl.expiry, '') AS expiry
+                FROM transfer_lines tl
+                LEFT JOIN items i ON i.sku = tl.sku
+                LEFT JOIN locations lf ON lf.id = tl.from_location_id
+                LEFT JOIN locations lt ON lt.id = tl.to_location_id
+                WHERE tl.transfer_id = ?
+            """, (tx['id'],))
+
+            for r in cur.fetchall():
+                d = dict(r)
+                try:
+                    d['qty'] = _normalize_qty(d['qty'] or 0)
+                except (TypeError, ValueError):
+                    pass
+                lines.append(d)
+    except Exception:
+        db_failed = True
+        app.logger.exception("Failed to load transfer note %s for printing", transfer_no)
+    finally:
+        conn.close()
+
+    if db_failed:
+        abort(500)
+    if not tx:
+        abort(404)
+
+    return render_template('transfer_note.html', tx=tx, lines=lines)
 
 # -------------------------------------------------------------------
 # Debug / seed (debug mode only)

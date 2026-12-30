@@ -1,145 +1,360 @@
 {% extends "layout.html" %}
+{% block title %}Issue Stock — Delivery Note{% endblock %}
+
 {% block content %}
-<div class="container-fluid">
-  <form id="issueForm" novalidate>
-    <div class="card p-3 mb-3">
-      <div class="d-flex justify-content-between align-items-start mb-2">
-        <div>
-          <h5 class="mb-0">Delivery Note</h5>
-          <small class="text-muted">Issue &amp; Dispatch</small>
-        </div>
+<div class="container-fluid py-2 issue-page">
+
+  <!-- Page Header -->
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+    <div>
+      <div class="small text-muted mb-1">
+        {% if endpoint_exists('items') %}
+          <a href="{{ url_for('items') }}" class="text-decoration-none text-muted">Items</a>
+          <span class="mx-1">/</span>
+        {% endif %}
+        <span class="text-dark fw-medium">Issue &amp; Dispatch</span>
       </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold iss-title">Delivery Note (Issue)</h4>
+        <span id="dnStatusBadge" class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">Draft</span>
+        <span id="connBadge" class="badge bg-success-subtle text-success border border-success-subtle">Online</span>
+        <button type="button" id="flushQueueBtn" class="btn btn-sm btn-warning py-0 px-2 fw-semibold d-none"></button>
+      </div>
+      <small class="text-muted">Assign recipient, vehicle, driver, and turnboy — then pick stock to generate a delivery note</small>
+    </div>
 
-      <div class="row g-2">
-        <div class="col-md-4">
-          <label for="delivery_no" class="form-label small">Delivery Note No</label>
-          <input id="delivery_no" class="form-control" placeholder="Assigned on confirm" readonly>
-        </div>
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      {% if endpoint_exists('locations') %}
+        <a href="{{ url_for('locations') }}" class="btn btn-sm btn-outline-secondary">Locations</a>
+      {% endif %}
+      {% if endpoint_exists('ledger') %}
+        <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">Ledger</a>
+      {% endif %}
+      {% if endpoint_exists('items') %}
+        <a href="{{ url_for('items') }}" class="btn btn-sm btn-light border">&larr; Items</a>
+      {% endif %}
+    </div>
+  </div>
 
-        <div class="col-md-4">
-          <label for="order_ref" class="form-label small">Order / PO Ref</label>
-          <input id="order_ref" class="form-control" placeholder="Assigned on confirm" readonly>
-        </div>
-
-        <div class="col-md-4">
-          <label for="recipient" class="form-label small">Recipient name *</label>
-          <input id="recipient" class="form-control" placeholder="Recipient name" required>
-        </div>
-
-        <div class="col-md-4 mt-2">
-          <label for="recipient_phone" class="form-label small">Recipient phone</label>
-          <input id="recipient_phone" type="tel" class="form-control" placeholder="e.g. 07XX XXX XXX">
-        </div>
-
-        <div class="col-md-4 mt-2">
-          <label for="recipient_email" class="form-label small">Recipient email</label>
-          <input id="recipient_email" type="email" class="form-control" placeholder="e.g. recipient@example.com">
-          <small class="text-muted">If set, a PDF copy of the delivery note is emailed here.</small>
-        </div>
-
-        <div class="col-md-4 mt-2">
-          <label for="address" class="form-label small">Delivery address</label>
-          <input id="address" class="form-control" placeholder="Delivery address">
-        </div>
-
-        <div class="col-md-4 mt-2">
-          <label for="vehicle_id" class="form-label small">Vehicle</label>
-          <select id="vehicle_id" class="form-select">
-            <option value="">Select vehicle</option>
-            {% for v in vehicles or [] %}
-              <option value="{{ v.id }}">{{ v.reg_no }}{% if v.make_model %} — {{ v.make_model }}{% endif %}</option>
-            {% endfor %}
-          </select>
-          <input id="vehicle_reg_other" class="form-control form-control-sm mt-1" placeholder="Or type reg no if not listed">
-        </div>
-
-        <div class="col-md-4 mt-2">
-          <label for="driver_id" class="form-label small">Driver</label>
-          <select id="driver_id" class="form-select">
-            <option value="">Select driver</option>
-            {% for d in drivers or [] %}
-              <option value="{{ d.id }}" data-phone="{{ d.phone or '' }}">{{ d.name }}{% if d.phone %} — {{ d.phone }}{% endif %}</option>
-            {% endfor %}
-          </select>
-          <input id="driver_name_other" class="form-control form-control-sm mt-1" placeholder="Or type driver name if not listed">
-          <input id="driver_phone_other" type="tel" class="form-control form-control-sm mt-1" placeholder="Driver phone (if typed above)">
-        </div>
-
-        <div class="col-md-12 mt-2">
-          <label for="remarks" class="form-label small">Remarks</label>
-          <textarea id="remarks" class="form-control" rows="2" placeholder="Optional remarks"></textarea>
+  <!-- Live Summary KPI Strip -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card iss-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Active lines</div>
+            <div class="kpi-value" id="statActiveLines">0</div>
+            <div class="kpi-sub" id="statLinesSub">Add items below</div>
+          </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="card p-3">
-      <div class="d-flex justify-content-between align-items-center mb-2">
-        <h6 class="mb-0">Items to issue</h6>
-        <div>
-          <button type="button" class="btn btn-sm btn-secondary" id="addIssueLine">+ Add line</button>
+    <div class="col-6 col-xl-3">
+      <div class="card iss-card kpi-card kpi-amber h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Total units</div>
+            <div class="kpi-value text-warning-emphasis" id="statTotalUnits">0</div>
+            <div class="kpi-sub">Outbound quantity</div>
+          </div>
+          <div class="kpi-icon kpi-icon-amber" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5"></path>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card iss-card kpi-card kpi-sky h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Unique SKUs</div>
+            <div class="kpi-value" id="statUniqueSkus">0</div>
+            <div class="kpi-sub" id="statLocSub">Any bin allowed</div>
+          </div>
+          <div class="kpi-icon kpi-icon-sky" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+              <line x1="12" y1="22.08" x2="12" y2="12"></line>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card iss-card kpi-card kpi-slate h-100 border-0 shadow-sm" id="statCrewCard">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div class="min-w-0">
+            <div class="kpi-label">Crew assigned</div>
+            <div class="kpi-value kpi-value-sm text-dark" id="statCrewText">None</div>
+            <div class="kpi-sub text-truncate" id="statCrewSub">No driver or turnboy</div>
+          </div>
+          <div class="kpi-icon kpi-icon-slate" id="statCrewIcon" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <form id="issueForm" novalidate>
+    <div class="row g-3 align-items-start">
+
+      <!-- Left: Delivery Note Header + Crew Assignment -->
+      <div class="col-12 col-lg-5">
+        <div class="card iss-card border-0 shadow-sm overflow-hidden iss-sticky">
+          <div class="iss-accent-amber"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3">
+            <h6 class="mb-0 fw-bold text-dark">Delivery Note &amp; Dispatch</h6>
+            <small class="text-muted">Recipient, vehicle, driver, and turnboy details</small>
+          </div>
+
+          <div class="card-body p-3">
+            <!-- Document refs -->
+            <div class="row g-2 mb-3">
+              <div class="col-6">
+                <label for="delivery_no" class="form-label small fw-medium mb-1">Delivery Note No</label>
+                <input id="delivery_no" class="form-control form-control-sm font-monospace bg-light" placeholder="Auto on confirm" readonly>
+              </div>
+              <div class="col-6">
+                <label for="order_ref" class="form-label small fw-medium mb-1">Order / PO Ref</label>
+                <input id="order_ref" class="form-control form-control-sm font-monospace bg-light" placeholder="Auto on confirm" readonly>
+              </div>
+            </div>
+
+            <!-- Recipient details -->
+            <div class="section-label mb-2">Recipient</div>
+            <div class="row g-2 mb-3">
+              <div class="col-12">
+                <label for="recipient" class="form-label small fw-medium mb-1">Recipient name *</label>
+                <input id="recipient" class="form-control form-control-sm" placeholder="Customer / site recipient name" required autocomplete="name">
+              </div>
+
+              <div class="col-12 col-sm-6">
+                <label for="recipient_phone" class="form-label small fw-medium mb-1">Recipient phone</label>
+                <input id="recipient_phone" type="tel" class="form-control form-control-sm" placeholder="e.g. 07XX XXX XXX" autocomplete="tel">
+              </div>
+
+              <div class="col-12 col-sm-6">
+                <label for="recipient_email" class="form-label small fw-medium mb-1">Recipient email</label>
+                <input id="recipient_email" type="email" class="form-control form-control-sm" placeholder="e.g. orders@client.com" autocomplete="email">
+              </div>
+
+              <div class="col-12">
+                <label for="address" class="form-label small fw-medium mb-1">Delivery address</label>
+                <input id="address" class="form-control form-control-sm" placeholder="Street, landmark, or destination depot" autocomplete="street-address">
+                <div class="form-text small">If recipient email is provided, a PDF copy of the delivery note is emailed there.</div>
+              </div>
+            </div>
+
+            <!-- Vehicle, Driver & Turnboy -->
+            <div class="section-label mb-2">Vehicle &amp; Crew</div>
+            <div class="crew-panel rounded-3 border p-2 p-sm-3 mb-3">
+
+              <!-- Vehicle -->
+              <div class="mb-3">
+                <label for="vehicle_id" class="form-label small fw-medium mb-1">Vehicle</label>
+                <select id="vehicle_id" class="form-select form-select-sm mb-1">
+                  <option value="">Select vehicle...</option>
+                  {% for v in vehicles or [] %}
+                    <option value="{{ v.id }}" data-reg="{{ v.reg_no }}" data-model="{{ v.make_model or '' }}">
+                      {{ v.reg_no }}{% if v.make_model %} — {{ v.make_model }}{% endif %}
+                    </option>
+                  {% endfor %}
+                </select>
+                <input id="vehicle_reg_other" class="form-control form-control-sm font-monospace" placeholder="Or type reg no if not listed (e.g. KDA 123A)">
+              </div>
+
+              <!-- Driver (from DB + editable phone + manual fallback) -->
+              <div class="mb-3">
+                <label for="driver_id" class="form-label small fw-medium mb-1">Driver</label>
+                <select id="driver_id" class="form-select form-select-sm mb-1">
+                  <option value="">Select driver...</option>
+                  {% for d in drivers or [] %}
+                    <option value="{{ d.id }}" data-name="{{ d.name }}" data-phone="{{ d.phone or '' }}">
+                      {{ d.name }}{% if d.phone %} — {{ d.phone }}{% endif %}
+                    </option>
+                  {% endfor %}
+                </select>
+                <div class="row g-1">
+                  <div class="col-12 col-sm-6">
+                    <input id="driver_name_other" class="form-control form-control-sm" placeholder="Or type driver name">
+                  </div>
+                  <div class="col-12 col-sm-6">
+                    <input id="driver_phone_other" type="tel" class="form-control form-control-sm" placeholder="Driver phone (auto-fills)" aria-label="Driver phone number">
+                  </div>
+                </div>
+                <div class="form-text small" id="driverPhoneHint">Selecting a driver loads their phone number from the database.</div>
+              </div>
+
+              <!-- Turnboy (DB dropdown if `turnboys` provided + manual name & phone) -->
+              <div class="mb-2">
+                <label for="{% if turnboys %}turnboy_id{% else %}turnboy_name_other{% endif %}" class="form-label small fw-medium mb-1">
+                  Turnboy <span class="text-muted fw-normal">(assistant)</span>
+                </label>
+                {% if turnboys %}
+                  <select id="turnboy_id" class="form-select form-select-sm mb-1">
+                    <option value="">Select turnboy...</option>
+                    {% for tb in turnboys %}
+                      <option value="{{ tb.id }}" data-name="{{ tb.name }}" data-phone="{{ tb.phone or '' }}">
+                        {{ tb.name }}{% if tb.phone %} — {{ tb.phone }}{% endif %}
+                      </option>
+                    {% endfor %}
+                  </select>
+                {% endif %}
+                <div class="row g-1">
+                  <div class="col-12 col-sm-6">
+                    <input id="turnboy_name_other" class="form-control form-control-sm" placeholder="{% if turnboys %}Or type turnboy name{% else %}Turnboy full name{% endif %}" aria-label="Turnboy name">
+                  </div>
+                  <div class="col-12 col-sm-6">
+                    <input id="turnboy_phone_other" type="tel" class="form-control form-control-sm" placeholder="{% if turnboys %}Turnboy phone (auto-fills){% else %}Turnboy phone{% endif %}" aria-label="Turnboy phone number">
+                  </div>
+                </div>
+              </div>
+
+              <!-- Live Crew Summary -->
+              <div id="crewSummaryStrip" class="crew-summary pt-2 mt-2 border-top d-none">
+                <div class="d-flex flex-wrap gap-1" id="crewSummaryBadges"></div>
+              </div>
+            </div>
+
+            <!-- Remarks -->
+            <div class="mb-0">
+              <label for="remarks" class="form-label small fw-medium mb-1">Remarks <span class="text-muted fw-normal">(optional)</span></label>
+              <textarea id="remarks" class="form-control form-control-sm" rows="2" placeholder="Gate pass notes, delivery instructions, or seal number..."></textarea>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="row g-2 mb-1 small text-muted d-none d-md-flex">
-        <div class="col-md-4">Item SKU</div>
-        <div class="col-md-2">Qty</div>
-        <div class="col-md-3">Location</div>
-        <div class="col-md-2">Batch ID</div>
-        <div class="col-md-1"></div>
+      <!-- Right: Line Items to Issue -->
+      <div class="col-12 col-lg-7">
+        <div class="card iss-card border-0 shadow-sm overflow-hidden">
+          <div class="iss-accent-indigo"></div>
+          <div class="card-header bg-transparent border-bottom py-3 px-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <div>
+              <h6 class="mb-0 fw-bold text-dark">Items to Issue</h6>
+              <small class="text-muted">Whole-number quantities picked from stock bins</small>
+            </div>
+            <div class="d-flex align-items-center flex-wrap gap-2">
+              <button type="button" class="btn btn-sm btn-outline-secondary d-none" id="fillLocationsBtn" title="Copy the first selected bin into blank location rows">
+                Fill empty locations
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 fw-semibold" id="addIssueLine">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>Add line</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="card-body p-3">
+            <!-- Prefill chip when opened via /issue?sku=... -->
+            <div id="prefillNotice" class="alert alert-info py-2 px-3 small d-none mb-3 d-flex justify-content-between align-items-center">
+              <span id="prefillNoticeText"></span>
+              <button type="button" class="btn-close py-2" aria-label="Dismiss" id="prefillNoticeClose"></button>
+            </div>
+
+            <div id="issueLines" class="d-flex flex-column gap-3 mb-3"></div>
+
+            <div id="issueAlert" class="alert alert-danger py-2 px-3 small d-none mb-3" role="alert" aria-live="polite"></div>
+            <div id="issueSuccess" class="alert alert-success py-3 px-3 small d-none mb-3" role="status" aria-live="polite"></div>
+
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 pt-2 border-top">
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="clearLines">Clear lines</button>
+              <div class="d-flex align-items-center gap-2">
+                <span class="small text-muted d-none d-sm-inline" id="footerSummaryText">0 lines &middot; 0 units</span>
+                <button type="submit" class="btn btn-dark px-4 fw-semibold" id="confirmIssue">
+                  Confirm pick &amp; generate delivery note
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <div id="issueLines" class="mb-3"></div>
-
-      <div id="issueAlert" class="alert alert-danger d-none" role="alert"></div>
-      <div id="issueSuccess" class="alert alert-success d-none" role="alert"></div>
-
-      <div class="d-flex justify-content-between flex-wrap gap-2">
-        <div>
-          <button type="button" class="btn btn-outline-secondary" id="clearLines">Clear lines</button>
-        </div>
-        <div>
-          <button type="submit" class="btn btn-dark" id="confirmIssue">Confirm pick &amp; generate delivery note</button>
-        </div>
-      </div>
     </div>
   </form>
 </div>
 
 <!-- Line item template -->
 <template id="issue-line-template">
-  <div class="row g-2 mb-2 issue-line align-items-center">
-    <div class="col-12 col-md-4">
-      <label class="form-label small d-md-none">Item SKU</label>
-      <select class="form-select form-select-sm i_sku" name="i_sku">
-        <option value="" data-unit="pcs">Select SKU</option>
-        {% for it in items or [] %}
-          <option value="{{ it.sku }}" data-unit="{{ it.unit or 'pcs' }}">{{ it.sku }} — {{ it.name }} ({{ it.unit or 'pcs' }})</option>
-        {% endfor %}
-      </select>
+  <div class="issue-line p-3 rounded-3 border bg-white">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <span class="badge bg-light text-dark border line-num">Line #1</span>
+        <span class="badge bg-light text-muted border fw-normal d-none on-hand-badge"></span>
+        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle d-none dup-sku-badge">Duplicate SKU</span>
+        <span class="badge bg-danger-subtle text-danger border border-danger-subtle d-none stock-warn-badge"></span>
+      </div>
+      <div class="d-flex align-items-center gap-1">
+        <button type="button" class="btn btn-sm btn-light border py-0 px-2 duplicate-line" title="Duplicate SKU &amp; location into a new row" aria-label="Duplicate line">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 remove-line" title="Remove line" aria-label="Remove line">&times;</button>
+      </div>
     </div>
 
-    <div class="col-4 col-md-2">
-      <label class="form-label small d-md-none">Qty</label>
-      <input type="number" class="form-control form-control-sm i_qty" name="i_qty" value="1" min="1" step="1">
-    </div>
+    <div class="row g-2 align-items-end">
+      <div class="col-12 col-md-5">
+        <label class="form-label small text-muted mb-1">Item SKU *</label>
+        <select class="form-select form-select-sm i_sku" name="i_sku">
+          <option value="" data-unit="pcs">Select SKU...</option>
+          {% for it in items or [] %}
+            <option value="{{ it.sku }}"
+                    data-unit="{{ it.unit or 'pcs' }}"
+                    {% if it.on_hand is defined and it.on_hand is not none %}data-on-hand="{{ it.on_hand }}"{% endif %}>
+              {{ it.sku }} — {{ it.name }} ({{ it.unit or 'pcs' }}){% if it.on_hand is defined and it.on_hand is not none %} · {{ it.on_hand }} avail{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
 
-    <div class="col-8 col-md-3">
-      <label class="form-label small d-md-none">Location</label>
-      <select class="form-select form-select-sm i_location" name="i_location">
-        <option value="">Any</option>
-        {% for loc in locations or [] %}
-          <option value="{{ loc.id }}">{{ loc.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
+      <div class="col-5 col-md-2">
+        <label class="form-label small text-muted mb-1">Qty *</label>
+        <input type="number" class="form-control form-control-sm i_qty" name="i_qty" value="1" min="1" step="1">
+      </div>
 
-    <div class="col-10 col-md-2">
-      <label class="form-label small d-md-none">Batch ID</label>
-      <input type="text" class="form-control form-control-sm i_batch" name="i_batch" placeholder="Batch ID (optional)">
-    </div>
+      <div class="col-7 col-md-3">
+        <label class="form-label small text-muted mb-1">Location</label>
+        <select class="form-select form-select-sm i_location" name="i_location">
+          <option value="">Any location</option>
+          {% for loc in locations or [] %}
+            <option value="{{ loc.id }}">{{ loc.name }}{% if loc.code is defined and loc.code %} ({{ loc.code }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </div>
 
-    <div class="col-2 col-md-1 text-end">
-      <button type="button" class="btn btn-danger btn-sm remove-line" title="Remove line" aria-label="Remove line">×</button>
+      <div class="col-12 col-md-2">
+        <label class="form-label small text-muted mb-1">Batch ID</label>
+        <input type="text" class="form-control form-control-sm font-monospace i_batch" name="i_batch" placeholder="Optional">
+      </div>
     </div>
   </div>
 </template>
@@ -162,6 +377,10 @@ document.addEventListener('DOMContentLoaded', function () {
   const form = document.getElementById('issueForm');
   const deliveryNoInput = document.getElementById('delivery_no');
   const orderRefInput = document.getElementById('order_ref');
+  const dnStatusBadge = document.getElementById('dnStatusBadge');
+  const connBadge = document.getElementById('connBadge');
+  const flushQueueBtn = document.getElementById('flushQueueBtn');
+
   const recipientInput = document.getElementById('recipient');
   const recipientPhoneInput = document.getElementById('recipient_phone');
   const recipientEmailInput = document.getElementById('recipient_email');
@@ -170,31 +389,156 @@ document.addEventListener('DOMContentLoaded', function () {
 
   const vehicleSelect = document.getElementById('vehicle_id');
   const vehicleRegOther = document.getElementById('vehicle_reg_other');
+
   const driverSelect = document.getElementById('driver_id');
   const driverNameOther = document.getElementById('driver_name_other');
   const driverPhoneOther = document.getElementById('driver_phone_other');
+  const driverPhoneHint = document.getElementById('driverPhoneHint');
+
+  const turnboySelect = document.getElementById('turnboy_id'); // null if no DB turnboys list passed
+  const turnboyNameOther = document.getElementById('turnboy_name_other');
+  const turnboyPhoneOther = document.getElementById('turnboy_phone_other');
+
+  const crewSummaryStrip = document.getElementById('crewSummaryStrip');
+  const crewSummaryBadges = document.getElementById('crewSummaryBadges');
 
   const addBtn = document.getElementById('addIssueLine');
+  const fillLocsBtn = document.getElementById('fillLocationsBtn');
   const clearBtn = document.getElementById('clearLines');
   const confirmBtn = document.getElementById('confirmIssue');
   const linesContainer = document.getElementById('issueLines');
   const templateEl = document.getElementById('issue-line-template');
   const alertBox = document.getElementById('issueAlert');
   const successBox = document.getElementById('issueSuccess');
+  const prefillNotice = document.getElementById('prefillNotice');
+  const prefillNoticeText = document.getElementById('prefillNoticeText');
+  const prefillNoticeClose = document.getElementById('prefillNoticeClose');
 
   let isSubmitting = false;
   let isConfirmed = false;
   let isFlushingQueue = false;
 
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function formatQty(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return '0';
+    return Number.isInteger(n) ? n.toLocaleString() : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+
+  function getResolvedCrew() {
+    let vehicleLabel = '';
+    if (vehicleSelect.value) {
+      const opt = vehicleSelect.options[vehicleSelect.selectedIndex];
+      vehicleLabel = opt ? (opt.getAttribute('data-reg') || opt.textContent.trim()) : '';
+    } else if (vehicleRegOther.value.trim()) {
+      vehicleLabel = vehicleRegOther.value.trim();
+    }
+
+    let driverName = '';
+    let driverPhone = driverPhoneOther.value.trim();
+    if (driverSelect.value) {
+      const opt = driverSelect.options[driverSelect.selectedIndex];
+      driverName = opt ? (opt.getAttribute('data-name') || opt.textContent.trim()) : '';
+      if (!driverPhone && opt) driverPhone = opt.getAttribute('data-phone') || '';
+    } else if (driverNameOther.value.trim()) {
+      driverName = driverNameOther.value.trim();
+    }
+
+    let turnboyName = '';
+    let turnboyPhone = turnboyPhoneOther.value.trim();
+    if (turnboySelect && turnboySelect.value) {
+      const opt = turnboySelect.options[turnboySelect.selectedIndex];
+      turnboyName = opt ? (opt.getAttribute('data-name') || opt.textContent.trim()) : '';
+      if (!turnboyPhone && opt) turnboyPhone = opt.getAttribute('data-phone') || '';
+    } else if (turnboyNameOther.value.trim()) {
+      turnboyName = turnboyNameOther.value.trim();
+    }
+
+    return { vehicleLabel, driverName, driverPhone, turnboyName, turnboyPhone };
+  }
+
+  function updateCrewUI() {
+    const { vehicleLabel, driverName, driverPhone, turnboyName, turnboyPhone } = getResolvedCrew();
+
+    if (driverSelect.value) {
+      driverPhoneHint.textContent = driverPhone
+        ? 'Loaded from database — edit above if calling an alternate number.'
+        : 'No phone number stored for this driver in the database; you can enter one above.';
+    } else {
+      driverPhoneHint.textContent = 'Selecting a driver loads their phone number from the database.';
+    }
+
+    crewSummaryBadges.innerHTML = '';
+    if (vehicleLabel) {
+      crewSummaryBadges.appendChild(
+        makeEl('span', 'badge bg-light text-dark border fw-medium', `Vehicle: ${vehicleLabel}`)
+      );
+    }
+    if (driverName) {
+      const label = driverPhone ? `Driver: ${driverName} (${driverPhone})` : `Driver: ${driverName}`;
+      crewSummaryBadges.appendChild(
+        makeEl('span', 'badge bg-primary-subtle text-primary border border-primary-subtle fw-medium', label)
+      );
+    }
+    if (turnboyName) {
+      const label = turnboyPhone ? `Turnboy: ${turnboyName} (${turnboyPhone})` : `Turnboy: ${turnboyName}`;
+      crewSummaryBadges.appendChild(
+        makeEl('span', 'badge bg-info-subtle text-info-emphasis border border-info-subtle fw-medium', label)
+      );
+    }
+    crewSummaryStrip.classList.toggle('d-none', crewSummaryBadges.children.length === 0);
+
+    // Update KPI Card #4
+    const card = document.getElementById('statCrewCard');
+    const text = document.getElementById('statCrewText');
+    const sub = document.getElementById('statCrewSub');
+    const icon = document.getElementById('statCrewIcon');
+
+    card.classList.remove('kpi-emerald', 'kpi-indigo', 'kpi-slate');
+    if (driverName && turnboyName) {
+      card.classList.add('kpi-emerald');
+      text.textContent = 'Full crew';
+      text.className = 'kpi-value kpi-value-sm text-success';
+      sub.textContent = `${driverName} + ${turnboyName}`;
+      icon.className = 'kpi-icon kpi-icon-emerald';
+    } else if (driverName) {
+      card.classList.add('kpi-indigo');
+      text.textContent = 'Driver set';
+      text.className = 'kpi-value kpi-value-sm text-primary';
+      sub.textContent = driverPhone ? `${driverName} · ${driverPhone}` : driverName;
+      icon.className = 'kpi-icon kpi-icon-indigo';
+    } else if (turnboyName) {
+      card.classList.add('kpi-indigo');
+      text.textContent = 'Turnboy';
+      text.className = 'kpi-value kpi-value-sm text-primary';
+      sub.textContent = turnboyPhone ? `${turnboyName} · ${turnboyPhone}` : turnboyName;
+      icon.className = 'kpi-icon kpi-icon-indigo';
+    } else {
+      card.classList.add('kpi-slate');
+      text.textContent = 'None';
+      text.className = 'kpi-value kpi-value-sm text-dark';
+      sub.textContent = 'No driver or turnboy';
+      icon.className = 'kpi-icon kpi-icon-slate';
+    }
+  }
+
   // Vehicle dropdown <-> manual reg no sync
   vehicleSelect.addEventListener('change', function () {
     if (vehicleSelect.value) vehicleRegOther.value = '';
+    updateCrewUI();
   });
   vehicleRegOther.addEventListener('input', function () {
     if (vehicleRegOther.value.trim()) vehicleSelect.value = '';
+    updateCrewUI();
   });
 
-  // Driver dropdown <-> manual name & phone sync
+  // Driver dropdown <-> manual name & DB phone autofill sync
   driverSelect.addEventListener('change', function () {
     if (driverSelect.value) {
       driverNameOther.value = '';
@@ -206,6 +550,7 @@ document.addEventListener('DOMContentLoaded', function () {
       driverPhoneOther.value = '';
       driverPhoneOther.dataset.autofilled = 'false';
     }
+    updateCrewUI();
   });
   driverNameOther.addEventListener('input', function () {
     if (driverNameOther.value.trim()) {
@@ -215,20 +560,161 @@ document.addEventListener('DOMContentLoaded', function () {
         driverPhoneOther.dataset.autofilled = 'false';
       }
     }
+    updateCrewUI();
   });
   driverPhoneOther.addEventListener('input', function () {
     driverPhoneOther.dataset.autofilled = 'false';
+    updateCrewUI();
   });
+
+  // Turnboy dropdown (when populated from DB) <-> manual name & phone sync
+  if (turnboySelect) {
+    turnboySelect.addEventListener('change', function () {
+      if (turnboySelect.value) {
+        turnboyNameOther.value = '';
+        const opt = turnboySelect.options[turnboySelect.selectedIndex];
+        const phone = opt ? (opt.getAttribute('data-phone') || '') : '';
+        turnboyPhoneOther.value = phone;
+        turnboyPhoneOther.dataset.autofilled = phone ? 'true' : 'false';
+      } else if (turnboyPhoneOther.dataset.autofilled === 'true') {
+        turnboyPhoneOther.value = '';
+        turnboyPhoneOther.dataset.autofilled = 'false';
+      }
+      updateCrewUI();
+    });
+  }
+  turnboyNameOther.addEventListener('input', function () {
+    if (turnboySelect && turnboyNameOther.value.trim()) {
+      turnboySelect.value = '';
+      if (turnboyPhoneOther.dataset.autofilled === 'true') {
+        turnboyPhoneOther.value = '';
+        turnboyPhoneOther.dataset.autofilled = 'false';
+      }
+    }
+    updateCrewUI();
+  });
+  turnboyPhoneOther.addEventListener('input', function () {
+    turnboyPhoneOther.dataset.autofilled = 'false';
+    updateCrewUI();
+  });
+
+  function isRowUntouched(row) {
+    const sku = row.querySelector('.i_sku').value.trim();
+    const rawQty = row.querySelector('.i_qty').value.trim();
+    const locVal = row.querySelector('.i_location').value.trim();
+    const batch = row.querySelector('.i_batch').value.trim();
+    return (!sku && !locVal && !batch && (rawQty === '' || rawQty === '1'));
+  }
+
+  function refreshLineMetrics() {
+    const rows = Array.from(linesContainer.querySelectorAll('.issue-line'));
+    const skuCounts = new Map();
+    const skuRequested = new Map();
+    let activeCount = 0;
+    let totalUnits = 0;
+    let withLoc = 0;
+    let firstSelectedLoc = '';
+    let hasBlankLoc = false;
+
+    rows.forEach((row, i) => {
+      const numEl = row.querySelector('.line-num');
+      if (numEl) numEl.textContent = `Line #${i + 1}`;
+
+      const skuSel = row.querySelector('.i_sku');
+      const sku = skuSel.value.trim();
+      const loc = row.querySelector('.i_location').value.trim();
+      const qtyNum = Number(row.querySelector('.i_qty').value);
+
+      if (loc && !firstSelectedLoc) firstSelectedLoc = loc;
+      if (!loc) hasBlankLoc = true;
+
+      if (sku) {
+        skuCounts.set(sku, (skuCounts.get(sku) || 0) + 1);
+        if (Number.isFinite(qtyNum) && qtyNum > 0) {
+          skuRequested.set(sku, (skuRequested.get(sku) || 0) + qtyNum);
+        }
+      }
+
+      if (!isRowUntouched(row)) {
+        activeCount++;
+        if (Number.isFinite(qtyNum) && qtyNum > 0) totalUnits += qtyNum;
+        if (loc) withLoc++;
+      }
+    });
+
+    rows.forEach(row => {
+      const skuSel = row.querySelector('.i_sku');
+      const sku = skuSel.value.trim();
+      const opt = skuSel.selectedIndex >= 0 ? skuSel.options[skuSel.selectedIndex] : null;
+      const unit = opt ? (opt.getAttribute('data-unit') || 'pcs') : 'pcs';
+      const rawAvail = opt ? opt.getAttribute('data-on-hand') : null;
+
+      const dupBadge = row.querySelector('.dup-sku-badge');
+      if (dupBadge) dupBadge.classList.toggle('d-none', !(sku && (skuCounts.get(sku) || 0) > 1));
+
+      const availBadge = row.querySelector('.on-hand-badge');
+      const warnBadge = row.querySelector('.stock-warn-badge');
+      if (sku && rawAvail !== null && rawAvail !== '') {
+        const avail = Number(rawAvail);
+        if (Number.isFinite(avail)) {
+          availBadge.textContent = `${formatQty(avail)} ${unit} on hand`;
+          availBadge.classList.remove('d-none');
+          const totalReq = skuRequested.get(sku) || 0;
+          if (totalReq > avail) {
+            warnBadge.textContent = `Exceeds stock (${formatQty(totalReq)} req)`;
+            warnBadge.classList.remove('d-none');
+          } else {
+            warnBadge.classList.add('d-none');
+          }
+        } else {
+          availBadge.classList.add('d-none');
+          warnBadge.classList.add('d-none');
+        }
+      } else {
+        availBadge.classList.add('d-none');
+        warnBadge.classList.add('d-none');
+      }
+    });
+
+    document.getElementById('statActiveLines').textContent = String(activeCount);
+    document.getElementById('statLinesSub').textContent = activeCount > 0
+      ? `${rows.length} row${rows.length === 1 ? '' : 's'} shown`
+      : 'Add items below';
+    document.getElementById('statTotalUnits').textContent = formatQty(totalUnits);
+    document.getElementById('statUniqueSkus').textContent = String(skuCounts.size);
+    document.getElementById('statLocSub').textContent = withLoc > 0
+      ? `${withLoc} with bin set`
+      : 'Any bin allowed';
+    document.getElementById('footerSummaryText').textContent =
+      `${activeCount} ${activeCount === 1 ? 'line' : 'lines'} · ${formatQty(totalUnits)} units`;
+
+    fillLocsBtn.classList.toggle('d-none', !(rows.length >= 2 && firstSelectedLoc && hasBlankLoc));
+  }
+
+  function setFormLocked(locked) {
+    form.querySelectorAll('input, select, textarea').forEach(el => {
+      if (el.id === 'delivery_no' || el.id === 'order_ref') return;
+      el.disabled = locked;
+    });
+    addBtn.disabled = locked;
+    fillLocsBtn.disabled = locked;
+    linesContainer.querySelectorAll('.duplicate-line, .remove-line').forEach(btn => {
+      btn.disabled = locked;
+    });
+    clearBtn.textContent = locked ? 'New delivery note' : 'Clear lines';
+    clearBtn.className = locked ? 'btn btn-sm btn-outline-success fw-semibold' : 'btn btn-sm btn-outline-secondary';
+  }
 
   function showAlert(message) {
     alertBox.textContent = message;
     alertBox.classList.remove('d-none');
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   function hideMessages() {
     alertBox.classList.add('d-none');
     alertBox.textContent = '';
-    successBox.classList.add('d-none');
+    successBox.className = 'alert alert-success py-3 px-3 small d-none mb-3';
     successBox.innerHTML = '';
   }
 
@@ -243,12 +729,25 @@ document.addEventListener('DOMContentLoaded', function () {
     confirmBtn.textContent = submitting ? 'Confirming...' : DEFAULT_BTN_TEXT;
   }
 
-  function addLine(shouldFocus = true) {
+  function addLine(opts = {}) {
     linesContainer.insertAdjacentHTML('beforeend', templateEl.innerHTML);
-    if (shouldFocus) {
-      const lastSku = linesContainer.querySelector('.issue-line:last-child .i_sku');
-      if (lastSku) lastSku.focus();
+    const row = linesContainer.querySelector('.issue-line:last-child');
+    if (row && opts.sku) {
+      const skuSelect = row.querySelector('.i_sku');
+      const match = Array.from(skuSelect.options).find(
+        o => o.value && o.value.toLowerCase() === opts.sku.toLowerCase()
+      );
+      if (match) skuSelect.value = match.value;
     }
+    if (row && opts.location) {
+      row.querySelector('.i_location').value = opts.location;
+    }
+    refreshLineMetrics();
+    if (opts.focus && row) {
+      const target = row.querySelector(opts.sku ? '.i_qty' : '.i_sku');
+      if (target) target.focus();
+    }
+    return row;
   }
 
   function clearLineErrors() {
@@ -270,12 +769,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
       const row = rows[idx];
       row.classList.add('line-error');
-
       const rawErr = errors[idxStr];
       const messages = Array.isArray(rawErr) ? rawErr : [String(rawErr)];
 
       const el = document.createElement('div');
-      el.className = 'col-12 line-error-text small text-danger mt-1';
+      el.className = 'line-error-text small text-danger mt-2 fw-medium';
       el.textContent = messages.join('; ');
       row.appendChild(el);
     });
@@ -283,45 +781,92 @@ document.addEventListener('DOMContentLoaded', function () {
 
   function resetLines() {
     linesContainer.innerHTML = '';
-    addLine(false);
+    addLine({ focus: false });
     clearLineErrors();
+    refreshLineMetrics();
   }
 
   function resetEntireForm() {
     isConfirmed = false;
     form.reset();
+    setFormLocked(false);
     deliveryNoInput.value = '';
     orderRefInput.value = '';
     driverPhoneOther.dataset.autofilled = 'false';
+    turnboyPhoneOther.dataset.autofilled = 'false';
+    dnStatusBadge.textContent = 'Draft';
+    dnStatusBadge.className = 'badge bg-secondary-subtle text-secondary border border-secondary-subtle';
+    prefillNotice.classList.add('d-none');
     hideMessages();
+    updateCrewUI();
     resetLines();
     setSubmitting(false);
     recipientInput.focus();
   }
 
-  addLine(false);
+  // Controls
+  addBtn.addEventListener('click', () => addLine({ focus: true }));
 
-  addBtn.addEventListener('click', () => addLine(true));
+  fillLocsBtn.addEventListener('click', () => {
+    const rows = Array.from(linesContainer.querySelectorAll('.issue-line'));
+    let sourceLoc = '';
+    for (const r of rows) {
+      const v = r.querySelector('.i_location').value.trim();
+      if (v) { sourceLoc = v; break; }
+    }
+    if (!sourceLoc) return;
+    rows.forEach(r => {
+      const sel = r.querySelector('.i_location');
+      if (!sel.value.trim()) sel.value = sourceLoc;
+    });
+    refreshLineMetrics();
+  });
 
   clearBtn.addEventListener('click', function () {
     if (isConfirmed) {
       resetEntireForm();
     } else {
       alertBox.classList.add('d-none');
+      prefillNotice.classList.add('d-none');
       resetLines();
     }
   });
 
+  if (prefillNoticeClose) {
+    prefillNoticeClose.addEventListener('click', () => prefillNotice.classList.add('d-none'));
+  }
+
+  // Line item delegation
   linesContainer.addEventListener('click', function (e) {
+    if (isConfirmed) return;
     const removeBtn = e.target.closest('.remove-line');
-    if (!removeBtn) return;
-    const row = removeBtn.closest('.issue-line');
-    if (!row) return;
-    row.remove();
-    if (!linesContainer.querySelector('.issue-line')) {
-      addLine(false);
+    const dupBtn = e.target.closest('.duplicate-line');
+
+    if (dupBtn) {
+      const src = dupBtn.closest('.issue-line');
+      if (!src) return;
+      const cloned = addLine({
+        sku: src.querySelector('.i_sku').value,
+        location: src.querySelector('.i_location').value,
+        focus: false
+      });
+      if (cloned) cloned.querySelector('.i_batch').focus();
+      return;
+    }
+
+    if (removeBtn) {
+      const row = removeBtn.closest('.issue-line');
+      if (!row) return;
+      row.remove();
+      if (!linesContainer.querySelector('.issue-line')) {
+        addLine({ focus: false });
+      }
+      refreshLineMetrics();
     }
   });
+
+  linesContainer.addEventListener('change', refreshLineMetrics);
+  linesContainer.addEventListener('input', refreshLineMetrics);
 
   function getCsrfToken() {
     const meta = document.querySelector('meta[name="csrf-token"]');
@@ -371,59 +916,101 @@ document.addEventListener('DOMContentLoaded', function () {
     saveQueue(updated);
   }
 
-  function showResult(deliveryId, deliveryNo, orderRef, pdfGenerated, emailed, recipientEmail) {
+  function updateConnectionUI() {
+    const online = navigator.onLine;
+    const queuedCount = readQueue().filter(x => x && x.action === 'issue').length;
+    if (online) {
+      connBadge.textContent = 'Online';
+      connBadge.className = 'badge bg-success-subtle text-success border border-success-subtle';
+    } else {
+      connBadge.textContent = 'Offline — will queue';
+      connBadge.className = 'badge bg-warning-subtle text-warning-emphasis border border-warning-subtle';
+    }
+
+    if (queuedCount > 0) {
+      flushQueueBtn.textContent = online
+        ? `Sync ${queuedCount} queued`
+        : `${queuedCount} queued`;
+      flushQueueBtn.disabled = !online || isFlushingQueue;
+      flushQueueBtn.classList.remove('d-none');
+    } else {
+      flushQueueBtn.classList.add('d-none');
+    }
+  }
+
+  flushQueueBtn.addEventListener('click', () => flushQueue().catch(() => {}));
+
+  function showResult(deliveryId, deliveryNo, orderRef, pdfGenerated, emailed, recipientEmail, crewSnapshot) {
     deliveryNoInput.value = deliveryNo || '';
     orderRefInput.value = orderRef || '';
 
     isConfirmed = true;
+    setFormLocked(true);
     setSubmitting(false);
 
-    alertBox.classList.add('d-none');
-    successBox.innerHTML = '';
-    successBox.classList.remove('d-none');
+    dnStatusBadge.textContent = deliveryNo ? `Confirmed: ${deliveryNo}` : 'Confirmed';
+    dnStatusBadge.className = 'badge bg-success-subtle text-success border border-success-subtle';
 
-    let text = 'Delivery note ' + (deliveryNo || '') + ' confirmed and stock updated.';
+    alertBox.classList.add('d-none');
+    successBox.className = 'alert alert-success py-3 px-3 small mb-3';
+    successBox.innerHTML = '';
+
+    const title = makeEl('div', 'fw-bold mb-1', `Delivery note ${deliveryNo || ''} confirmed — stock updated.`);
+    successBox.appendChild(title);
+
+    let detailText = '';
     if (recipientEmail) {
-      text += emailed
-        ? ' A PDF copy is being emailed to ' + recipientEmail + '.'
-        : ' No email was sent (check SMTP settings or PDF generation logs).';
+      detailText = emailed
+        ? `A PDF copy is being emailed to ${recipientEmail}.`
+        : 'No email was sent (check SMTP settings or PDF generation logs).';
+    }
+    if (crewSnapshot && (crewSnapshot.driverName || crewSnapshot.turnboyName)) {
+      const crewParts = [];
+      if (crewSnapshot.driverName) {
+        crewParts.push(
+          crewSnapshot.driverPhone
+            ? `Driver: ${crewSnapshot.driverName} (${crewSnapshot.driverPhone})`
+            : `Driver: ${crewSnapshot.driverName}`
+        );
+      }
+      if (crewSnapshot.turnboyName) {
+        crewParts.push(
+          crewSnapshot.turnboyPhone
+            ? `Turnboy: ${crewSnapshot.turnboyName} (${crewSnapshot.turnboyPhone})`
+            : `Turnboy: ${crewSnapshot.turnboyName}`
+        );
+      }
+      detailText += (detailText ? ' ' : '') + crewParts.join(' · ') + '.';
+    }
+    if (detailText) {
+      successBox.appendChild(makeEl('div', '', detailText));
     }
 
-    const msg = document.createElement('div');
-    msg.textContent = text;
-    successBox.appendChild(msg);
-
-    const btnRow = document.createElement('div');
-    btnRow.className = 'mt-2 d-flex flex-wrap gap-2';
+    const btnRow = makeEl('div', 'mt-3 d-flex flex-wrap gap-2');
 
     if (deliveryNo) {
-      const printBtn = document.createElement('a');
+      const printBtn = makeEl('a', 'btn btn-sm btn-outline-dark', 'Print delivery note');
       printBtn.href = '/delivery/' + encodeURIComponent(deliveryNo);
       printBtn.target = '_blank';
       printBtn.rel = 'noopener';
-      printBtn.className = 'btn btn-sm btn-outline-dark';
-      printBtn.textContent = 'Print delivery note';
       btnRow.appendChild(printBtn);
     }
 
     if (pdfGenerated && deliveryId !== null && deliveryId !== undefined && deliveryId !== '') {
-      const pdfBtn = document.createElement('a');
+      const pdfBtn = makeEl('a', 'btn btn-sm btn-outline-primary', 'Download PDF');
       pdfBtn.href = '/issue/' + encodeURIComponent(deliveryId) + '/pdf';
       pdfBtn.target = '_blank';
       pdfBtn.rel = 'noopener';
-      pdfBtn.className = 'btn btn-sm btn-outline-primary';
-      pdfBtn.textContent = 'Download PDF';
       btnRow.appendChild(pdfBtn);
     }
 
-    const newBtn = document.createElement('button');
+    const newBtn = makeEl('button', 'btn btn-sm btn-success fw-semibold', 'New delivery note');
     newBtn.type = 'button';
-    newBtn.className = 'btn btn-sm btn-outline-success';
-    newBtn.textContent = 'New delivery note';
     newBtn.addEventListener('click', resetEntireForm);
     btnRow.appendChild(newBtn);
 
     successBox.appendChild(btnRow);
+    successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   form.addEventListener('submit', async function (e) {
@@ -445,6 +1032,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const driver_id = driverSelect.value || null;
     const driver_name = driverNameOther.value.trim();
     const driver_phone = driverPhoneOther.value.trim();
+    const turnboy_id = (turnboySelect && turnboySelect.value) ? turnboySelect.value : null;
+    const turnboy_name = turnboyNameOther.value.trim();
+    const turnboy_phone = turnboyPhoneOther.value.trim();
+    const crewSnapshot = getResolvedCrew();
 
     if (!recipient) {
       showAlert('Recipient name is required.');
@@ -463,6 +1054,8 @@ document.addEventListener('DOMContentLoaded', function () {
     const clientLineErrors = {};
 
     allRows.forEach(row => {
+      if (isRowUntouched(row)) return;
+
       const skuEl = row.querySelector('.i_sku');
       const qtyEl = row.querySelector('.i_qty');
       const locEl = row.querySelector('.i_location');
@@ -475,25 +1068,16 @@ document.addEventListener('DOMContentLoaded', function () {
       const locVal = locEl ? locEl.value.trim() : '';
       const batch_no = batchEl ? batchEl.value.trim() : '';
 
-      // Skip completely untouched blank rows
-      if (!sku && !locVal && !batch_no && (rawQty === '' || rawQty === '1')) {
-        return;
-      }
-
       const entryIndex = activeEntries.length;
       const qtyNum = Number(rawQty);
       const rowErrs = [];
 
-      if (!sku) {
-        rowErrs.push('Please select a SKU');
-      }
+      if (!sku) rowErrs.push('Please select a SKU');
       if (!/^\d+$/.test(rawQty) || !Number.isSafeInteger(qtyNum) || qtyNum < 1) {
         rowErrs.push('Quantity must be a whole number of at least 1');
       }
 
-      if (rowErrs.length > 0) {
-        clientLineErrors[entryIndex] = rowErrs;
-      }
+      if (rowErrs.length > 0) clientLineErrors[entryIndex] = rowErrs;
 
       activeEntries.push({
         row,
@@ -509,6 +1093,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     if (activeEntries.length === 0) {
       showAlert('Add at least one valid line with SKU and quantity.');
+      const firstSku = linesContainer.querySelector('.i_sku');
+      if (firstSku) firstSku.focus();
       return;
     }
 
@@ -530,6 +1116,9 @@ document.addEventListener('DOMContentLoaded', function () {
       driver_id,
       driver_name,
       driver_phone,
+      turnboy_id,
+      turnboy_name,
+      turnboy_phone,
       lines: activeEntries.map(entry => entry.data)
     };
 
@@ -546,8 +1135,10 @@ document.addEventListener('DOMContentLoaded', function () {
         return;
       }
       resetEntireForm();
-      successBox.textContent = 'Offline: delivery note queued and will submit automatically once you are back online.';
-      successBox.classList.remove('d-none');
+      updateConnectionUI();
+      successBox.className = 'alert alert-warning py-3 px-3 small mb-3';
+      successBox.textContent = 'Offline: delivery note queued locally and will submit automatically once you are back online.';
+      successBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
     }
 
@@ -575,7 +1166,8 @@ document.addEventListener('DOMContentLoaded', function () {
           j.order_ref,
           Boolean(j.pdf_generated),
           Boolean(j.email_queued),
-          recipient_email
+          recipient_email,
+          crewSnapshot
         );
       } else if (res.status === 400 && j.errors) {
         showLineErrors(j.errors, activeRows);
@@ -598,9 +1190,13 @@ document.addEventListener('DOMContentLoaded', function () {
     if (isFlushingQueue || !navigator.onLine) return;
 
     const snapshot = readQueue();
-    if (!snapshot.length) return;
+    if (!snapshot.length) {
+      updateConnectionUI();
+      return;
+    }
 
     isFlushingQueue = true;
+    updateConnectionUI();
     const syncedNos = [];
     const failedMsgs = [];
 
@@ -642,31 +1238,161 @@ document.addEventListener('DOMContentLoaded', function () {
       }
     } finally {
       isFlushingQueue = false;
+      updateConnectionUI();
     }
 
     if (syncedNos.length > 0 && successBox.classList.contains('d-none')) {
+      successBox.className = 'alert alert-success py-3 px-3 small mb-3';
       successBox.textContent = 'Offline queue synced: ' + syncedNos.join(', ') + '.';
-      successBox.classList.remove('d-none');
     }
     if (failedMsgs.length > 0) {
       showAlert('A queued delivery note failed validation and was skipped — ' + failedMsgs.join('; '));
     }
   }
 
+  // Initial setup with optional ?sku=... prefill
+  const urlParams = new URLSearchParams(window.location.search);
+  const prefillSku = (urlParams.get('sku') || '').trim();
+  if (prefillSku) {
+    const firstRow = addLine({ sku: prefillSku, focus: false });
+    const selectedVal = firstRow ? firstRow.querySelector('.i_sku').value : '';
+    if (selectedVal) {
+      prefillNoticeText.textContent = `Preselected ${selectedVal} from the catalog. Enter recipient, crew, and quantity to issue.`;
+      prefillNotice.classList.remove('d-none');
+    }
+  } else {
+    addLine({ focus: false });
+  }
+
+  updateCrewUI();
+  updateConnectionUI();
   if (navigator.onLine) flushQueue().catch(() => {});
-  window.addEventListener('online', () => flushQueue().catch(() => {}));
+  window.addEventListener('online', () => {
+    updateConnectionUI();
+    flushQueue().catch(() => {});
+  });
+  window.addEventListener('offline', updateConnectionUI);
 });
 </script>
 
 <style>
-.issue-line.line-error {
-  background: #fff6f6;
-  border-left: 4px solid #e55353;
-  padding-left: 0.5rem;
-  border-radius: 0.25rem;
+.issue-page .iss-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
 }
-.line-error-text {
-  display: block;
+.issue-page .iss-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+.issue-page .iss-accent-amber {
+  height: 4px;
+  background: linear-gradient(90deg, #f59e0b, #ea580c);
+}
+.issue-page .iss-accent-indigo {
+  height: 4px;
+  background: linear-gradient(90deg, #4f46e5, #0ea5e9);
+}
+
+/* KPI strip */
+.issue-page .kpi-card {
+  position: relative;
+  overflow: hidden;
+}
+.issue-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.issue-page .kpi-indigo::before { background: #4f46e5; }
+.issue-page .kpi-amber::before { background: #f59e0b; }
+.issue-page .kpi-sky::before { background: #0ea5e9; }
+.issue-page .kpi-emerald::before { background: #10b981; }
+.issue-page .kpi-slate::before { background: #64748b; }
+.issue-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.issue-page .kpi-value {
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.issue-page .kpi-value-sm {
+  font-size: 1.35rem;
+  margin-top: 0.3rem;
+}
+.issue-page .kpi-sub {
+  font-size: 0.75rem;
+  color: #64748b;
+  margin-top: 0.2rem;
+}
+.issue-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.issue-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+.issue-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+.issue-page .kpi-icon-sky { background: #e0f2fe; color: #0284c7; }
+.issue-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+.issue-page .kpi-icon-slate { background: #f1f5f9; color: #475569; }
+
+/* Dispatch sections */
+.issue-page .section-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748b;
+}
+.issue-page .crew-panel {
+  background: #f8fafc;
+  border-color: #e2e8f0 !important;
+}
+
+/* Line cards */
+.issue-page .issue-line {
+  border-color: #e2e8f0 !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.issue-page .issue-line:hover {
+  border-color: #cbd5e1 !important;
+}
+.issue-page .issue-line:focus-within {
+  border-color: #a5b4fc !important;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08);
+}
+.issue-page .issue-line.line-error {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  border-left: 4px solid #ef4444 !important;
+}
+.issue-page .line-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.7rem;
+}
+
+@media (min-width: 992px) {
+  .issue-page .iss-sticky {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+@media (max-width: 575.98px) {
+  .issue-page .kpi-value {
+    font-size: 1.4rem;
+  }
 }
 </style>
 {% endblock %}

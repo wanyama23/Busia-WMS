@@ -1,14 +1,42 @@
 {% extends "layout.html" %}
+{% block title %}Stock Ledger — Movement History{% endblock %}
+
 {% block content %}
-<div class="container-fluid">
+<div class="container-fluid py-2 ledger-page">
+
+  <!-- Page Header -->
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
     <div>
-      <h5 class="mb-0">Stock Ledger</h5>
-      <small class="text-muted">Recent inventory movements (showing up to {{ filters.limit if filters else 200 }})</small>
+      <div class="small text-muted mb-1">
+        {% if endpoint_exists('items') %}
+          <a href="{{ url_for('items') }}" class="text-decoration-none text-muted">Items</a>
+          <span class="mx-1">/</span>
+        {% endif %}
+        <span class="text-dark fw-medium">Stock Ledger</span>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <h4 class="mb-0 fw-bold ldg-title">Stock Ledger</h4>
+        {% if filters and filters.location_id %}
+          <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">Filtered by location</span>
+        {% endif %}
+        {% if filters and filters.type %}
+          <span class="badge bg-primary-subtle text-primary border border-primary-subtle">{{ filters.type | replace('_', ' ') }}</span>
+        {% endif %}
+      </div>
+      <small class="text-muted">
+        Showing {{ (rows or []) | length }} of {{ summary.entry_count if summary else ((rows or []) | length) }} matching entries
+        {% if summary and summary.entry_count > ((rows or []) | length) %}
+          <span class="text-warning-emphasis fw-medium">(capped at {{ filters.limit if filters else 200 }})</span>
+        {% endif %}
+      </small>
     </div>
-    <div class="d-flex gap-2">
+
+    <div class="d-flex align-items-center flex-wrap gap-2">
       {% if endpoint_exists('receive') %}
         <a href="{{ url_for('receive') }}" class="btn btn-sm btn-outline-success">+ Receive</a>
+      {% endif %}
+      {% if endpoint_exists('transfer') %}
+        <a href="{{ url_for('transfer') }}" class="btn btn-sm btn-outline-info">⇄ Transfer</a>
       {% endif %}
       {% if endpoint_exists('issue') %}
         <a href="{{ url_for('issue') }}" class="btn btn-sm btn-outline-dark">+ Issue</a>
@@ -16,37 +44,126 @@
     </div>
   </div>
 
+  <!-- Summary KPI Strip (computed over all matching rows) -->
+  <div class="row g-3 mb-3">
+    <div class="col-6 col-xl-3">
+      <div class="card ldg-card kpi-card kpi-emerald h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Received</div>
+            <div class="kpi-value text-success">{{ summary.received if summary else '0' }}</div>
+            <div class="kpi-sub">Inbound GRN units</div>
+          </div>
+          <div class="kpi-icon kpi-icon-emerald" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 5v14"></path>
+              <polyline points="19 12 12 19 5 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card ldg-card kpi-card kpi-amber h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Issued</div>
+            <div class="kpi-value text-warning-emphasis">{{ summary.issued if summary else '0' }}</div>
+            <div class="kpi-sub">Outbound DN units</div>
+          </div>
+          <div class="kpi-icon kpi-icon-amber" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5"></path>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card ldg-card kpi-card kpi-cyan h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div class="min-w-0">
+            <div class="kpi-label">Transferred</div>
+            <div class="kpi-value kpi-value-cyan">{{ summary.transferred if summary else '0' }}</div>
+            <div class="kpi-sub text-truncate">{{ summary.transferred_sub if summary else 'Nets to 0 globally' }}</div>
+          </div>
+          <div class="kpi-icon kpi-icon-cyan" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+      <div class="card ldg-card kpi-card kpi-indigo h-100 border-0 shadow-sm">
+        <div class="card-body d-flex justify-content-between align-items-start gap-2">
+          <div>
+            <div class="kpi-label">Net movement</div>
+            <div class="kpi-value {% if summary and summary.net_sign == 'pos' %}text-success{% elif summary and summary.net_sign == 'neg' %}text-danger{% endif %}">
+              {{ summary.net if summary else '0' }}
+            </div>
+            <div class="kpi-sub">
+              {% if filters and filters.location_id %}Selected bin balance delta{% else %}All matching entries{% endif %}
+            </div>
+          </div>
+          <div class="kpi-icon kpi-icon-indigo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error Alert (never confuse DB failure with empty ledger) -->
+  {% if load_error %}
+    <div class="alert alert-danger py-2 px-3 small mb-3" role="alert">
+      Could not load stock ledger entries due to a database error. Check application logs and retry.
+    </div>
+  {% endif %}
+
   <!-- Filters -->
-  <form method="get" action="{{ url_for('ledger') }}" class="card p-3 mb-3">
+  <form method="get" action="{{ url_for('ledger') }}" class="card ldg-card border-0 shadow-sm p-3 mb-3">
     <div class="row g-2 align-items-end">
       <div class="col-12 col-md-4">
-        <label for="ledger_q" class="form-label small mb-1">Search</label>
+        <label for="ledger_q" class="form-label small fw-medium mb-1">Search</label>
         <input id="ledger_q" type="text" name="q" value="{{ filters.q if filters else '' }}"
-               class="form-control form-control-sm" placeholder="SKU, item name, ref, batch, user...">
+               class="form-control form-control-sm" placeholder="SKU, item name, ref (GRN/DN/TRF), batch, user...">
       </div>
 
       <div class="col-6 col-md-2">
-        <label for="ledger_type" class="form-label small mb-1">Type</label>
+        <label for="ledger_type" class="form-label small fw-medium mb-1">Type</label>
         <select id="ledger_type" name="type" class="form-select form-select-sm">
           <option value="">All types</option>
           {% for t in txn_types or [] %}
-            <option value="{{ t }}" {% if filters and filters.type == t %}selected{% endif %}>{{ t }}</option>
+            <option value="{{ t }}" {% if filters and filters.type == t %}selected{% endif %}>{{ t | replace('_', ' ') }}</option>
           {% endfor %}
         </select>
       </div>
 
       <div class="col-6 col-md-3">
-        <label for="ledger_location" class="form-label small mb-1">Location</label>
+        <label for="ledger_location" class="form-label small fw-medium mb-1">Location</label>
         <select id="ledger_location" name="location_id" class="form-select form-select-sm">
           <option value="">All locations</option>
           {% for loc in locations or [] %}
-            <option value="{{ loc.id }}" {% if filters and filters.location_id == loc.id %}selected{% endif %}>{{ loc.name }}</option>
+            <option value="{{ loc.id }}" {% if filters and filters.location_id == loc.id %}selected{% endif %}>
+              {{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}
+            </option>
           {% endfor %}
         </select>
       </div>
 
       <div class="col-6 col-md-1">
-        <label for="ledger_limit" class="form-label small mb-1">Rows</label>
+        <label for="ledger_limit" class="form-label small fw-medium mb-1">Rows</label>
         <select id="ledger_limit" name="limit" class="form-select form-select-sm">
           {% for lim in [100, 200, 500, 1000] %}
             <option value="{{ lim }}" {% if filters and filters.limit == lim %}selected{% endif %}>{{ lim }}</option>
@@ -55,76 +172,94 @@
       </div>
 
       <div class="col-6 col-md-2 d-flex gap-1">
-        <button type="submit" class="btn btn-sm btn-primary flex-grow-1">Filter</button>
+        <button type="submit" class="btn btn-sm btn-dark flex-grow-1 fw-semibold">Filter</button>
         <a href="{{ url_for('ledger') }}" class="btn btn-sm btn-outline-secondary">Reset</a>
       </div>
     </div>
   </form>
 
-  <div class="card">
+  <!-- Ledger Table -->
+  <div class="card ldg-card border-0 shadow-sm overflow-hidden">
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle mb-0">
         <thead class="table-light">
           <tr>
-            <th>Date (UTC)</th>
+            <th class="ps-3">Date (UTC)</th>
             <th>Type</th>
             <th>SKU / Item</th>
             <th>Location</th>
             <th>Batch</th>
             <th class="text-end">Qty</th>
             <th>Ref</th>
-            <th>User</th>
+            <th class="pe-3">User</th>
           </tr>
         </thead>
         <tbody>
           {% for r in rows or [] %}
+            {% set ref_upper = (r.reference or '') | upper %}
             <tr>
-              <td class="text-nowrap small">{{ r.created_at or '—' }}</td>
-              <td>
+              <td class="ps-3 text-nowrap small font-monospace text-muted">{{ r.created_at or '—' }}</td>
+              <td class="text-nowrap">
                 {% if r.movement_type == 'RECEIVE' %}
-                  <span class="badge bg-success">{{ r.movement_type }}</span>
+                  <span class="badge bg-success-subtle text-success border border-success-subtle">RECEIVE</span>
                 {% elif r.movement_type == 'ISSUE' %}
-                  <span class="badge bg-danger">{{ r.movement_type }}</span>
+                  <span class="badge bg-danger-subtle text-danger border border-danger-subtle">ISSUE</span>
+                {% elif r.movement_type == 'TRANSFER_OUT' %}
+                  <span class="badge bg-violet-subtle border">TRANSFER OUT</span>
+                {% elif r.movement_type == 'TRANSFER_IN' %}
+                  <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">TRANSFER IN</span>
                 {% elif r.movement_type == 'TRANSFER' %}
-                  <span class="badge bg-primary">{{ r.movement_type }}</span>
+                  <span class="badge bg-primary-subtle text-primary border border-primary-subtle">TRANSFER</span>
                 {% elif 'ADJUST' in r.movement_type %}
-                  <span class="badge bg-warning text-dark">{{ r.movement_type }}</span>
+                  <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">{{ r.movement_type | replace('_', ' ') }}</span>
                 {% else %}
-                  <span class="badge bg-secondary">{{ r.movement_type or '—' }}</span>
+                  <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">{{ (r.movement_type or '—') | replace('_', ' ') }}</span>
                 {% endif %}
               </td>
               <td>
                 {% if r.sku and endpoint_exists('item_detail') %}
-                  <a href="{{ url_for('item_detail', sku=r.sku) }}" class="fw-semibold text-decoration-none">{{ r.sku }}</a>
+                  <a href="{{ url_for('item_detail', sku=r.sku) }}" class="fw-semibold font-monospace text-decoration-none text-dark">{{ r.sku }}</a>
                 {% else %}
-                  <span class="fw-semibold">{{ r.sku or '—' }}</span>
+                  <span class="fw-semibold font-monospace">{{ r.sku or '—' }}</span>
                 {% endif %}
                 {% if r.item_name and r.item_name != r.sku %}
                   <div class="small text-muted">{{ r.item_name }}</div>
                 {% endif %}
               </td>
-              <td class="small">{{ r.location or '—' }}</td>
-              <td class="small">{{ r.batch_no or '—' }}</td>
-              <td class="text-end text-nowrap fw-semibold {% if r.qty_sign == 'pos' %}text-success{% elif r.qty_sign == 'neg' %}text-danger{% endif %}">
-                {{ r.qty_display }}{% if r.unit %} <span class="fw-normal text-muted small">{{ r.unit }}</span>{% endif %}
+              <td class="small">
+                <div class="fw-medium">{{ r.location or '—' }}</div>
+                {% if r.location_sub %}
+                  <div class="text-muted ldg-sub">{{ r.location_sub }}</div>
+                {% endif %}
+              </td>
+              <td class="small font-monospace">{{ r.batch_no or '—' }}</td>
+              <td class="text-end text-nowrap fw-semibold font-monospace
+                {% if r.qty_sign == 'pos' %}{% if r.movement_type == 'TRANSFER_IN' %}text-info-emphasis{% else %}text-success{% endif %}
+                {% elif r.qty_sign == 'neg' %}text-danger
+                {% elif r.qty_sign == 'move' %}text-primary{% endif %}">
+                {{ r.qty_display }}{% if r.unit %} <span class="fw-normal text-muted small font-sans">{{ r.unit }}</span>{% endif %}
               </td>
               <td class="small">
-                {% if r.movement_type == 'RECEIVE' and r.reference.startswith('GRN-') and endpoint_exists('print_receipt') %}
-                  <a href="{{ url_for('print_receipt', grn_no=r.reference) }}" target="_blank" rel="noopener">{{ r.reference }}</a>
-                {% elif r.movement_type == 'ISSUE' and r.reference.startswith('DN-') and endpoint_exists('print_delivery_note') %}
-                  <a href="{{ url_for('print_delivery_note', delivery_no=r.reference) }}" target="_blank" rel="noopener">{{ r.reference }}</a>
+                {% if r.movement_type == 'RECEIVE' and ref_upper.startswith('GRN-') and endpoint_exists('print_receipt') %}
+                  <a href="{{ url_for('print_receipt', grn_no=r.reference) }}" target="_blank" rel="noopener" class="font-monospace text-decoration-none">{{ r.reference }}</a>
+                {% elif r.movement_type == 'ISSUE' and ref_upper.startswith('DN-') and endpoint_exists('print_delivery_note') %}
+                  <a href="{{ url_for('print_delivery_note', delivery_no=r.reference) }}" target="_blank" rel="noopener" class="font-monospace text-decoration-none">{{ r.reference }}</a>
+                {% elif (r.movement_type in ('TRANSFER', 'TRANSFER_OUT', 'TRANSFER_IN') or ref_upper.startswith('TRF-')) and ref_upper.startswith('TRF-') and endpoint_exists('print_transfer_note') %}
+                  <a href="{{ url_for('print_transfer_note', transfer_no=r.reference) }}" target="_blank" rel="noopener" class="font-monospace text-decoration-none">{{ r.reference }}</a>
                 {% else %}
-                  {{ r.reference or '—' }}
+                  <span class="font-monospace">{{ r.reference or '—' }}</span>
                 {% endif %}
-                {% if r.notes and r.notes != ('GRN ' ~ r.reference) and r.notes != ('Delivery ' ~ r.reference) %}
-                  <div class="text-muted">{{ r.notes }}</div>
+                {% if r.notes %}
+                  <div class="text-muted ldg-sub">{{ r.notes }}</div>
                 {% endif %}
               </td>
-              <td class="small">{{ r.username or '—' }}</td>
+              <td class="pe-3 small text-muted">{{ r.username or '—' }}</td>
             </tr>
           {% else %}
             <tr>
-              <td colspan="8" class="text-center text-muted py-4">No ledger entries found</td>
+              <td colspan="8" class="text-center text-muted py-4">
+                {% if load_error %}Unable to display entries right now.{% else %}No ledger entries found{% endif %}
+              </td>
             </tr>
           {% endfor %}
         </tbody>
@@ -132,4 +267,69 @@
     </div>
   </div>
 </div>
+
+<style>
+.ledger-page .ldg-title {
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.ledger-page .ldg-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0 !important;
+}
+.ledger-page .kpi-card { position: relative; overflow: hidden; }
+.ledger-page .kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+}
+.ledger-page .kpi-emerald::before { background: #10b981; }
+.ledger-page .kpi-amber::before { background: #f59e0b; }
+.ledger-page .kpi-cyan::before { background: #0891b2; }
+.ledger-page .kpi-indigo::before { background: #4f46e5; }
+.ledger-page .kpi-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.ledger-page .kpi-value {
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0f172a;
+  margin-top: 0.2rem;
+}
+.ledger-page .kpi-value-cyan { color: #0e7490; }
+.ledger-page .kpi-sub { font-size: 0.74rem; color: #64748b; margin-top: 0.2rem; }
+.ledger-page .kpi-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0.6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ledger-page .kpi-icon-emerald { background: #d1fae5; color: #059669; }
+.ledger-page .kpi-icon-amber { background: #fef3c7; color: #d97706; }
+.ledger-page .kpi-icon-cyan { background: #ecfeff; color: #0891b2; }
+.ledger-page .kpi-icon-indigo { background: #eef2ff; color: #4f46e5; }
+
+.ledger-page .bg-violet-subtle {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border-color: #ddd6fe !important;
+}
+.ledger-page .ldg-sub { font-size: 0.72rem; }
+.ledger-page .font-sans {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+@media (max-width: 575.98px) {
+  .ledger-page .kpi-value { font-size: 1.35rem; }
+}
+</style>
 {% endblock %}

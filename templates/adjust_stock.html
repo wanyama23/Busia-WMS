@@ -1,4 +1,6 @@
 {% extends "layout.html" %}
+{% block title %}Adjust Stock — {{ item.sku }}{% endblock %}
+
 {% block content %}
 <div class="container-fluid py-2 adjust-page">
   <div class="adjust-shell mx-auto">
@@ -19,15 +21,30 @@
             <span>Adjust Stock</span>
           {% endif %}
           <span class="mx-1">/</span>
-          <span class="text-dark fw-medium">{{ item.sku }}</span>
+          <span class="text-dark fw-medium font-monospace">{{ item.sku }}</span>
         </div>
         <div class="d-flex align-items-center flex-wrap gap-2">
           <h4 class="mb-0 fw-bold adjust-title">{{ item.name }}</h4>
           <span class="badge adjust-sku-badge">{{ item.sku }}</span>
+          {% if item.on_hand is defined and item.on_hand is not none and (item.on_hand | float) < 0 %}
+            <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Negative stock</span>
+          {% elif item.reorder_level is not none and (item.reorder_level | float) > 0 and (item.on_hand | float) <= (item.reorder_level | float) %}
+            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Low stock</span>
+          {% endif %}
         </div>
       </div>
 
-      <div class="d-flex gap-2">
+      <div class="d-flex flex-wrap gap-2">
+        {% if endpoint_exists('transfer') %}
+          <a href="{{ url_for('transfer', sku=item.sku) }}" class="btn btn-sm btn-outline-info">
+            ⇄ Transfer
+          </a>
+        {% endif %}
+        {% if endpoint_exists('item_detail') %}
+          <a href="{{ url_for('item_detail', sku=item.sku) }}" class="btn btn-sm btn-outline-secondary">
+            Item details
+          </a>
+        {% endif %}
         {% if endpoint_exists('adjust_stock_picker') %}
           <a href="{{ url_for('adjust_stock_picker') }}" class="btn btn-sm btn-outline-secondary">
             Switch item
@@ -46,16 +63,18 @@
       <div class="card-body p-3 p-md-4">
 
         <!-- Live Stock Balance Preview Strip -->
-        <div class="row g-2 mb-4">
+        <div class="row g-2 mb-2">
           <div class="col-4">
             <div class="stat-tile h-100">
               <div class="stat-label">Current on hand</div>
               <div class="stat-value text-dark">
-                {{ item.on_hand_display }}
+                {% if item.on_hand_display is defined %}{{ item.on_hand_display }}{% else %}{{ item.on_hand or 0 }}{% endif %}
                 <span class="stat-unit">{{ item.unit }}</span>
               </div>
-              {% if item.reorder_level is not none and item.reorder_level > 0 %}
+              {% if item.reorder_level is not none and (item.reorder_level | float) > 0 %}
                 <div class="stat-meta">Reorder at {{ item.reorder_level }} {{ item.unit }}</div>
+              {% else %}
+                <div class="stat-meta">Global balance</div>
               {% endif %}
             </div>
           </div>
@@ -74,10 +93,23 @@
             <div class="stat-tile h-100" id="projectedTile">
               <div class="stat-label">New balance</div>
               <div class="stat-value text-dark" id="projectedStock">
-                {{ item.on_hand_display }} <span class="stat-unit">{{ item.unit }}</span>
+                {% if item.on_hand_display is defined %}{{ item.on_hand_display }}{% else %}{{ item.on_hand or 0 }}{% endif %}
+                <span class="stat-unit">{{ item.unit }}</span>
               </div>
               <div class="stat-meta" id="projectedStatus">No change yet</div>
             </div>
+          </div>
+        </div>
+
+        <!-- Visual Balance Bar -->
+        <div class="balance-bar-wrap mb-4">
+          <div class="d-flex justify-content-between align-items-center small text-muted mb-1">
+            <span>Projected level</span>
+            <span id="balanceBarCaption" class="font-monospace"></span>
+          </div>
+          <div class="balance-track position-relative" aria-hidden="true">
+            <div class="balance-fill" id="balanceFill"></div>
+            <div class="balance-reorder-pin d-none" id="balanceReorderPin" title="Reorder threshold"></div>
           </div>
         </div>
 
@@ -153,9 +185,9 @@
             <div class="col-12 col-md-6">
               <label for="qty" class="form-label small fw-medium mb-1">Quantity *</label>
               <div class="input-group">
-                <input name="qty" id="qty" type="number" step="any"
-                       class="form-control form-control-lg fw-semibold"
-                       placeholder="e.g. 5" autocomplete="off" required>
+                <input name="qty" id="qty" type="number" step="any" inputmode="decimal"
+                       class="form-control form-control-lg fw-semibold font-monospace"
+                       placeholder="e.g. 5" autocomplete="off" autofocus required>
                 <span class="input-group-text bg-light text-muted fw-medium">{{ item.unit }}</span>
               </div>
               <small class="text-muted d-block mt-1" id="qtyHint">Positive to add, negative to remove.</small>
@@ -169,10 +201,17 @@
               <select name="location_id" id="location_id" class="form-select form-select-lg">
                 <option value="">No specific location</option>
                 {% for loc in locations or [] %}
-                  <option value="{{ loc.id }}">{{ loc.name }}</option>
+                  <option value="{{ loc.id }}">
+                    {{ loc.name }}{% if loc.code %} ({{ loc.code }}){% endif %}
+                  </option>
                 {% endfor %}
               </select>
-              <small class="text-muted d-block mt-1">Recorded in the Stock Ledger location column.</small>
+              <div class="mt-2 d-flex align-items-center flex-wrap gap-2" id="binBalanceWrap">
+                <span class="badge bg-light text-muted border fw-normal" id="binBalanceBadge">
+                  Recorded in Stock Ledger
+                </span>
+                <span class="badge bg-danger-subtle text-danger border border-danger-subtle d-none" id="binWarnBadge"></span>
+              </div>
             </div>
           </div>
         </div>
@@ -185,13 +224,13 @@
           <div class="row g-3">
             <div class="col-12 col-md-6">
               <label for="reference" class="form-label small fw-medium mb-1">Reference</label>
-              <input name="reference" id="reference" type="text" class="form-control"
+              <input name="reference" id="reference" type="text" class="form-control font-monospace"
                      placeholder="e.g. COUNT-DEC-2026 or REQ-014">
             </div>
 
             <div class="col-12 col-md-6">
               <label for="batch_no" class="form-label small fw-medium mb-1">Batch ID</label>
-              <input name="batch_no" id="batch_no" type="text" class="form-control"
+              <input name="batch_no" id="batch_no" type="text" class="form-control font-monospace"
                      placeholder="Optional batch number">
             </div>
 
@@ -199,7 +238,7 @@
               <label for="note" class="form-label small fw-medium mb-1">Reason / note</label>
               <textarea name="note" id="note" class="form-control" rows="2"
                         placeholder="Explain why this stock adjustment is being made..."></textarea>
-              <div class="d-flex flex-wrap gap-1 mt-2">
+              <div class="d-flex flex-wrap gap-1 mt-2" id="reasonChips">
                 <button type="button" class="chip-btn reason-chip" data-reason="Physical stock count correction">Stock count</button>
                 <button type="button" class="chip-btn reason-chip" data-reason="Damaged / expired goods removed">Damaged / expired</button>
                 <button type="button" class="chip-btn reason-chip" data-reason="Found unrecorded stock">Found stock</button>
@@ -210,18 +249,18 @@
         </div>
 
         <!-- Alerts -->
-        <div id="adjustAlert" class="alert alert-danger d-none mt-3 mb-0 py-2 px-3 small" role="alert"></div>
-        <div id="adjustSuccess" class="alert alert-success d-none mt-3 mb-0 py-2 px-3 small" role="alert"></div>
+        <div id="adjustAlert" class="alert alert-danger d-none mt-3 mb-0 py-2 px-3 small" role="alert" aria-live="polite"></div>
+        <div id="adjustSuccess" class="alert alert-success d-none mt-3 mb-0 py-3 px-3 small" role="status" aria-live="polite"></div>
 
       </div>
 
       <!-- Footer Actions -->
       <div class="card-footer bg-light border-top px-3 px-md-4 py-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
         <div class="small text-muted">
-          Recorded by <strong>{{ user or 'web' }}</strong> &middot; saved to Stock Ledger
+          Recorded by <strong>{{ user or 'web' }}</strong> &middot; updates items &amp; Stock Ledger
         </div>
         <div class="d-flex gap-2">
-          <a href="{{ back_url }}" class="btn btn-outline-secondary">Cancel</a>
+          <a href="{{ back_url }}" class="btn btn-outline-secondary" id="cancelAdjustBtn">Cancel</a>
           <button class="btn btn-primary px-4 fw-semibold" id="applyAdjust" type="submit">
             Apply adjustment
           </button>
@@ -229,8 +268,86 @@
       </div>
     </form>
 
+    <!-- Optional Recent Movements Card for this SKU -->
+    {% if recent_movements %}
+      <div class="card adjust-card border-0 shadow-sm overflow-hidden mt-3">
+        <div class="card-header bg-transparent border-bottom py-2 px-3 d-flex justify-content-between align-items-center">
+          <span class="small fw-bold text-dark">Recent Ledger Activity for {{ item.sku }}</span>
+          {% if endpoint_exists('ledger') %}
+            <a href="{{ url_for('ledger', q=item.sku) }}" class="small text-decoration-none">View all &rarr;</a>
+          {% endif %}
+        </div>
+        <div class="table-responsive">
+          <table class="table table-sm table-hover align-middle mb-0 small">
+            <thead class="table-light">
+              <tr>
+                <th class="ps-3">Date (UTC)</th>
+                <th>Type</th>
+                <th>Location</th>
+                <th class="text-end">Qty</th>
+                <th class="pe-3">Ref</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for mv in recent_movements %}
+                {% set ref_up = (mv.reference or '') | upper %}
+                <tr>
+                  <td class="ps-3 text-nowrap font-monospace text-muted">{{ mv.created_at or '—' }}</td>
+                  <td class="text-nowrap">
+                    {% if mv.movement_type == 'RECEIVE' %}
+                      <span class="badge bg-success-subtle text-success border border-success-subtle">RECEIVE</span>
+                    {% elif mv.movement_type == 'ISSUE' %}
+                      <span class="badge bg-danger-subtle text-danger border border-danger-subtle">ISSUE</span>
+                    {% elif mv.movement_type == 'TRANSFER_OUT' %}
+                      <span class="badge bg-violet-subtle border">TRANSFER OUT</span>
+                    {% elif mv.movement_type == 'TRANSFER_IN' %}
+                      <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">TRANSFER IN</span>
+                    {% elif mv.movement_type == 'TRANSFER' %}
+                      <span class="badge bg-primary-subtle text-primary border border-primary-subtle">TRANSFER</span>
+                    {% elif 'ADJUST' in mv.movement_type %}
+                      <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">{{ mv.movement_type | replace('_', ' ') }}</span>
+                    {% else %}
+                      <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">{{ (mv.movement_type or '—') | replace('_', ' ') }}</span>
+                    {% endif %}
+                  </td>
+                  <td>{{ mv.location or '—' }}</td>
+                  <td class="text-end font-monospace fw-semibold {% if mv.qty_sign == 'pos' %}{% if mv.movement_type == 'TRANSFER_IN' %}text-info-emphasis{% else %}text-success{% endif %}{% elif mv.qty_sign == 'neg' %}text-danger{% elif mv.qty_sign == 'move' %}text-primary{% endif %}">
+                    {{ mv.qty_display }}
+                  </td>
+                  <td class="pe-3 font-monospace">
+                    {% if mv.movement_type == 'RECEIVE' and ref_up.startswith('GRN-') and endpoint_exists('print_receipt') %}
+                      <a href="{{ url_for('print_receipt', grn_no=mv.reference) }}" target="_blank" rel="noopener" class="text-decoration-none">{{ mv.reference }}</a>
+                    {% elif mv.movement_type == 'ISSUE' and ref_up.startswith('DN-') and endpoint_exists('print_delivery_note') %}
+                      <a href="{{ url_for('print_delivery_note', delivery_no=mv.reference) }}" target="_blank" rel="noopener" class="text-decoration-none">{{ mv.reference }}</a>
+                    {% elif ref_up.startswith('TRF-') and endpoint_exists('print_transfer_note') %}
+                      <a href="{{ url_for('print_transfer_note', transfer_no=mv.reference) }}" target="_blank" rel="noopener" class="text-decoration-none">{{ mv.reference }}</a>
+                    {% else %}
+                      {{ mv.reference or '—' }}
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% endif %}
+
   </div>
 </div>
+
+<!-- Configuration data island -->
+<script type="application/json" id="adjustConfigData">{{ {
+  'adjustUrl': url_for('adjust_stock', sku=sku),
+  'fallbackRedirect': back_url,
+  'ledgerUrl': url_for('ledger', q=sku) if endpoint_exists('ledger') else '',
+  'pickerUrl': url_for('adjust_stock_picker') if endpoint_exists('adjust_stock_picker') else '',
+  'currentStock': (item.on_hand if item and item.on_hand is not none else 0) | float,
+  'reorderLevel': (item.reorder_level | float) if item and item.reorder_level is not none else None,
+  'unit': (item.unit if item and item.unit else 'pcs'),
+  'allowNegative': allow_negative | default(true),
+  'locStockMap': loc_stock_map | default({})
+} | tojson }}</script>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -242,12 +359,23 @@ document.addEventListener('DOMContentLoaded', function () {
     oldForm.parentNode.replaceChild(newForm, oldForm);
   })();
 
-  const ADJUST_URL = {{ url_for('adjust_stock', sku=sku)|tojson }};
-  const FALLBACK_REDIRECT = {{ back_url|tojson }};
-  const CURRENT_STOCK = {{ (item.on_hand if item else 0)|float|tojson }};
-  const REORDER_LEVEL = {{ (item.reorder_level if item and item.reorder_level is not none else None)|tojson }};
-  const ITEM_UNIT = {{ (item.unit if item and item.unit else 'pcs')|tojson }};
-  const ALLOW_NEGATIVE = {{ allow_negative|default(true)|tojson }};
+  let cfg = {};
+  try {
+    const rawCfg = document.getElementById('adjustConfigData');
+    cfg = rawCfg ? (JSON.parse(rawCfg.textContent) || {}) : {};
+  } catch (e) {
+    cfg = {};
+  }
+
+  const ADJUST_URL = cfg.adjustUrl || window.location.pathname;
+  const FALLBACK_REDIRECT = cfg.fallbackRedirect || '/';
+  const LEDGER_URL = cfg.ledgerUrl || '';
+  const PICKER_URL = cfg.pickerUrl || '';
+  const CURRENT_STOCK = Number(cfg.currentStock || 0);
+  const REORDER_LEVEL = (cfg.reorderLevel !== null && cfg.reorderLevel !== undefined) ? Number(cfg.reorderLevel) : null;
+  const ITEM_UNIT = cfg.unit || 'pcs';
+  const ALLOW_NEGATIVE = cfg.allowNegative !== false;
+  const LOC_STOCK_MAP = (cfg.locStockMap && typeof cfg.locStockMap === 'object') ? cfg.locStockMap : {};
 
   const form = document.getElementById('adjustForm');
   const accentBar = document.getElementById('accentBar');
@@ -255,6 +383,8 @@ document.addEventListener('DOMContentLoaded', function () {
   const successBox = document.getElementById('adjustSuccess');
   const qtyInput = document.getElementById('qty');
   const locationSelect = document.getElementById('location_id');
+  const binBalanceBadge = document.getElementById('binBalanceBadge');
+  const binWarnBadge = document.getElementById('binWarnBadge');
   const referenceInput = document.getElementById('reference');
   const batchInput = document.getElementById('batch_no');
   const noteInput = document.getElementById('note');
@@ -267,6 +397,9 @@ document.addEventListener('DOMContentLoaded', function () {
   const projectedTile = document.getElementById('projectedTile');
   const projectedEl = document.getElementById('projectedStock');
   const projectedStatus = document.getElementById('projectedStatus');
+  const balanceFill = document.getElementById('balanceFill');
+  const balanceReorderPin = document.getElementById('balanceReorderPin');
+  const balanceBarCaption = document.getElementById('balanceBarCaption');
   const submitBtn = document.getElementById('applyAdjust');
 
   let isSubmitting = false;
@@ -277,7 +410,7 @@ document.addEventListener('DOMContentLoaded', function () {
       label: 'Adjustment',
       btnText: 'Apply adjustment',
       btnClass: 'btn-primary',
-      accent: '#4f46e5',
+      accent: 'linear-gradient(90deg, #4f46e5, #0891b2)',
       hint: 'Positive to add stock, negative to remove stock.',
       chips: [-10, -5, -1, 1, 5, 10]
     },
@@ -285,7 +418,7 @@ document.addEventListener('DOMContentLoaded', function () {
       label: 'Receive (+)',
       btnText: 'Add stock',
       btnClass: 'btn-success',
-      accent: '#059669',
+      accent: 'linear-gradient(90deg, #059669, #10b981)',
       hint: 'Always added to stock — enter a positive quantity.',
       chips: [1, 5, 10, 25, 50]
     },
@@ -293,7 +426,7 @@ document.addEventListener('DOMContentLoaded', function () {
       label: 'Issue (−)',
       btnText: 'Remove stock',
       btnClass: 'btn-danger',
-      accent: '#dc2626',
+      accent: 'linear-gradient(90deg, #dc2626, #f43f5e)',
       hint: 'Always removed from stock — enter a positive quantity.',
       chips: [1, 5, 10, 25]
     }
@@ -304,9 +437,20 @@ document.addEventListener('DOMContentLoaded', function () {
     return checked ? checked.value : 'adjust';
   }
 
-  function fmtNum(val) {
-    const rounded = Number(val.toFixed(4));
+  function fmtRaw(val) {
+    const rounded = Number(Number(val || 0).toFixed(4));
     return String(rounded);
+  }
+
+  function fmtNum(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n)) return '0';
+    const rounded = Number(n.toFixed(4));
+    return rounded === 0
+      ? '0'
+      : (Number.isInteger(rounded)
+        ? rounded.toLocaleString()
+        : rounded.toLocaleString(undefined, { maximumFractionDigits: 4 }));
   }
 
   function setValueWithUnit(el, valueText) {
@@ -318,16 +462,25 @@ document.addEventListener('DOMContentLoaded', function () {
     el.appendChild(unitSpan);
   }
 
+  function makeEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
   function showAlert(msg) {
     successBox.classList.add('d-none');
     alertBox.textContent = msg;
     alertBox.classList.remove('d-none');
+    alertBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
-  function showSuccess(msg) {
-    alertBox.classList.add('d-none');
-    successBox.textContent = msg;
-    successBox.classList.remove('d-none');
+  function setFormLocked(locked) {
+    form.querySelectorAll('input, select, textarea, button').forEach(el => {
+      if (el.id === 'applyAdjust') return;
+      el.disabled = locked;
+    });
   }
 
   function getSignedQty(rawVal, mode) {
@@ -339,20 +492,21 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function renderQuickChips(mode) {
-    const cfg = MODE_META[mode] || MODE_META.adjust;
+    const modeCfg = MODE_META[mode] || MODE_META.adjust;
     quickQtyChips.innerHTML = '';
 
-    cfg.chips.forEach(delta => {
+    modeCfg.chips.forEach(delta => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'chip-btn';
       btn.textContent = delta > 0 ? '+' + delta : String(delta);
       btn.addEventListener('click', function () {
+        if (isSaved) return;
         const current = Number(qtyInput.value);
         const base = Number.isFinite(current) ? current : 0;
         let next = Number((base + delta).toFixed(4));
         if ((mode === 'receive' || mode === 'issue') && next < 0) next = 0;
-        qtyInput.value = next === 0 ? '' : String(next);
+        qtyInput.value = next === 0 ? '' : fmtRaw(next);
         updatePreview();
         qtyInput.focus();
       });
@@ -364,6 +518,7 @@ document.addEventListener('DOMContentLoaded', function () {
     clearChip.className = 'chip-btn chip-clear';
     clearChip.textContent = 'Clear';
     clearChip.addEventListener('click', function () {
+      if (isSaved) return;
       qtyInput.value = '';
       updatePreview();
       qtyInput.focus();
@@ -371,24 +526,78 @@ document.addEventListener('DOMContentLoaded', function () {
     quickQtyChips.appendChild(clearChip);
   }
 
+  function syncReasonChipStates() {
+    const current = noteInput.value.toLowerCase();
+    form.querySelectorAll('.reason-chip').forEach(btn => {
+      const txt = (btn.getAttribute('data-reason') || '').toLowerCase();
+      btn.classList.toggle('active', Boolean(txt && current.includes(txt)));
+    });
+  }
+
+  function updateBinBalance(delta) {
+    const locId = locationSelect.value.trim();
+    binWarnBadge.classList.add('d-none');
+
+    if (!locId) {
+      binBalanceBadge.className = 'badge bg-light text-muted border fw-normal';
+      binBalanceBadge.textContent = 'Recorded in Stock Ledger (no bin selected)';
+      return;
+    }
+
+    const hasEntry = Object.prototype.hasOwnProperty.call(LOC_STOCK_MAP, locId);
+    const curBin = hasEntry ? Number(LOC_STOCK_MAP[locId] || 0) : 0;
+    const projBin = Number((curBin + delta).toFixed(4));
+
+    if (!hasEntry && Object.keys(LOC_STOCK_MAP).length === 0) {
+      binBalanceBadge.className = 'badge bg-light text-muted border fw-normal';
+      binBalanceBadge.textContent = 'Recorded in Stock Ledger';
+      return;
+    }
+
+    binBalanceBadge.className = 'badge bg-info-subtle text-info-emphasis border border-info-subtle fw-medium';
+    if (delta === 0) {
+      binBalanceBadge.textContent = hasEntry
+        ? `In bin: ${fmtNum(curBin)} ${ITEM_UNIT}`
+        : `No ledger history in bin (0 ${ITEM_UNIT})`;
+    } else {
+      binBalanceBadge.textContent = `Bin: ${fmtNum(curBin)} → ${fmtNum(projBin)} ${ITEM_UNIT}`;
+    }
+
+    if (delta < 0 && projBin < 0) {
+      binWarnBadge.textContent = ALLOW_NEGATIVE
+        ? `Bin goes negative (${fmtNum(projBin)})`
+        : `Exceeds bin (${fmtNum(curBin)})`;
+      binWarnBadge.classList.remove('d-none');
+    }
+  }
+
   function updateModeUI() {
     const mode = getTxnType();
-    const cfg = MODE_META[mode] || MODE_META.adjust;
+    const modeCfg = MODE_META[mode] || MODE_META.adjust;
+    let hintText = modeCfg.hint;
 
-    accentBar.style.backgroundColor = cfg.accent;
-    qtyHint.textContent = cfg.hint;
-    deltaModeText.textContent = cfg.label;
+    // Auto-normalize negative input when switching to Receive/Issue so preview and submit agree
+    const rawVal = qtyInput.value.trim();
+    const curNum = Number(rawVal);
+    if ((mode === 'receive' || mode === 'issue') && rawVal && Number.isFinite(curNum) && curNum < 0) {
+      qtyInput.value = fmtRaw(Math.abs(curNum));
+      hintText = `${modeCfg.hint} (Converted ${fmtRaw(curNum)} to ${qtyInput.value}.)`;
+    }
+
+    accentBar.style.background = modeCfg.accent;
+    qtyHint.textContent = hintText;
+    deltaModeText.textContent = modeCfg.label;
 
     if (mode === 'receive' || mode === 'issue') {
-      qtyInput.min = '0.01';
+      qtyInput.min = '0.0001';
     } else {
       qtyInput.removeAttribute('min');
     }
 
     if (!isSubmitting && !isSaved) {
       submitBtn.classList.remove('btn-primary', 'btn-success', 'btn-danger');
-      submitBtn.classList.add(cfg.btnClass);
-      submitBtn.textContent = cfg.btnText;
+      submitBtn.classList.add(modeCfg.btnClass);
+      submitBtn.textContent = modeCfg.btnText;
     }
 
     renderQuickChips(mode);
@@ -421,25 +630,49 @@ document.addEventListener('DOMContentLoaded', function () {
     projectedEl.classList.remove('text-success', 'text-danger', 'text-warning', 'text-dark');
     setValueWithUnit(projectedEl, fmtNum(projected));
 
+    let fillColor = '#4f46e5';
     if (delta === 0) {
       projectedEl.classList.add('text-dark');
       projectedStatus.textContent = 'No change yet';
+      fillColor = '#64748b';
     } else if (projected < 0) {
       projectedEl.classList.add(ALLOW_NEGATIVE ? 'text-warning' : 'text-danger');
       projectedTile.classList.add(ALLOW_NEGATIVE ? 'tile-warn' : 'tile-neg');
       projectedStatus.textContent = ALLOW_NEGATIVE ? 'Will go negative' : 'Exceeds available stock';
+      fillColor = '#ef4444';
     } else if (REORDER_LEVEL !== null && REORDER_LEVEL > 0 && projected <= REORDER_LEVEL) {
       projectedEl.classList.add('text-warning');
       projectedTile.classList.add('tile-warn');
       projectedStatus.textContent = 'At / below reorder level';
+      fillColor = '#f59e0b';
     } else if (delta > 0) {
       projectedEl.classList.add('text-success');
       projectedTile.classList.add('tile-pos');
       projectedStatus.textContent = 'Stock increased';
+      fillColor = '#10b981';
     } else {
       projectedEl.classList.add('text-dark');
       projectedStatus.textContent = 'Stock reduced';
+      fillColor = '#0891b2';
     }
+
+    // Visual balance bar
+    const maxScale = Math.max(Math.abs(CURRENT_STOCK), Math.abs(projected), REORDER_LEVEL ? REORDER_LEVEL * 1.5 : 0, 10);
+    const pct = projected <= 0 ? 100 : Math.min(100, Math.max(2, (projected / maxScale) * 100));
+    balanceFill.style.width = (projected === 0 ? 0 : pct) + '%';
+    balanceFill.style.background = projected < 0 ? 'repeating-linear-gradient(45deg, #ef4444, #ef4444 6px, #dc2626 6px, #dc2626 12px)' : fillColor;
+
+    if (REORDER_LEVEL !== null && REORDER_LEVEL > 0) {
+      const pinPct = Math.min(98, Math.max(2, (REORDER_LEVEL / maxScale) * 100));
+      balanceReorderPin.style.left = pinPct + '%';
+      balanceReorderPin.classList.remove('d-none');
+      balanceBarCaption.textContent = `${fmtNum(projected)} ${ITEM_UNIT} (reorder: ${fmtNum(REORDER_LEVEL)})`;
+    } else {
+      balanceReorderPin.classList.add('d-none');
+      balanceBarCaption.textContent = `${fmtNum(projected)} ${ITEM_UNIT}`;
+    }
+
+    updateBinBalance(delta);
   }
 
   // Event wiring
@@ -447,18 +680,32 @@ document.addEventListener('DOMContentLoaded', function () {
     radio.addEventListener('change', updateModeUI);
   });
   qtyInput.addEventListener('input', updatePreview);
+  locationSelect.addEventListener('change', () => updateBinBalance(getSignedQty(qtyInput.value.trim(), getTxnType())));
+  noteInput.addEventListener('input', syncReasonChipStates);
 
   form.querySelectorAll('.reason-chip').forEach(btn => {
     btn.addEventListener('click', function () {
-      const text = btn.getAttribute('data-reason') || '';
+      if (isSaved) return;
+      const text = (btn.getAttribute('data-reason') || '').trim();
       if (!text) return;
-      const existing = noteInput.value.trim();
-      noteInput.value = existing ? (existing + ' — ' + text) : text;
+      const parts = noteInput.value
+        .split('—')
+        .map(s => s.trim())
+        .filter(Boolean);
+      const existingIdx = parts.findIndex(p => p.toLowerCase() === text.toLowerCase());
+      if (existingIdx >= 0) {
+        parts.splice(existingIdx, 1);
+      } else {
+        parts.push(text);
+      }
+      noteInput.value = parts.join(' — ');
+      syncReasonChipStates();
       noteInput.focus();
     });
   });
 
   updateModeUI();
+  syncReasonChipStates();
 
   function getCsrfToken() {
     const m = document.querySelector('meta[name="csrf-token"]');
@@ -468,12 +715,12 @@ document.addEventListener('DOMContentLoaded', function () {
   function setSubmitting(submitting) {
     isSubmitting = submitting;
     const mode = getTxnType();
-    const cfg = MODE_META[mode] || MODE_META.adjust;
+    const modeCfg = MODE_META[mode] || MODE_META.adjust;
     submitBtn.disabled = submitting || isSaved;
     if (isSaved) {
       submitBtn.textContent = 'Saved ✓';
     } else {
-      submitBtn.textContent = submitting ? 'Saving...' : cfg.btnText;
+      submitBtn.textContent = submitting ? 'Saving...' : modeCfg.btnText;
     }
   }
 
@@ -544,12 +791,35 @@ document.addEventListener('DOMContentLoaded', function () {
 
       if (res.ok && j.status === 'ok') {
         isSaved = true;
+        setFormLocked(true);
         setSubmitting(false);
-        const balText = (j.new_on_hand !== undefined) ? ` New balance: ${j.new_on_hand} ${ITEM_UNIT}.` : '';
-        showSuccess(`Stock updated successfully.${balText} Redirecting...`);
+
+        const balText = (j.new_on_hand !== undefined)
+          ? ` New balance: ${fmtNum(j.new_on_hand)} ${ITEM_UNIT}.`
+          : '';
+        successBox.innerHTML = '';
+        successBox.appendChild(makeEl('div', 'fw-bold mb-1', `Stock updated successfully.${balText}`));
+        successBox.appendChild(makeEl('div', 'text-muted', 'Redirecting back...'));
+        const actionRow = makeEl('div', 'mt-2 d-flex flex-wrap gap-2');
+        if (LEDGER_URL) {
+          const ldgBtn = makeEl('a', 'btn btn-sm btn-outline-dark', 'View in Ledger');
+          ldgBtn.href = LEDGER_URL;
+          actionRow.appendChild(ldgBtn);
+        }
+        if (PICKER_URL) {
+          const pkBtn = makeEl('a', 'btn btn-sm btn-outline-success', 'Adjust another item');
+          pkBtn.href = PICKER_URL;
+          actionRow.appendChild(pkBtn);
+        }
+        if (actionRow.children.length) successBox.appendChild(actionRow);
+        successBox.classList.remove('d-none');
+
+        const targetUrl = (j.redirect_url && j.redirect_url.startsWith('/'))
+          ? j.redirect_url
+          : FALLBACK_REDIRECT;
         setTimeout(() => {
-          window.location.href = j.redirect_url || FALLBACK_REDIRECT;
-        }, 750);
+          window.location.href = targetUrl;
+        }, 900);
         return;
       }
 
@@ -569,7 +839,7 @@ document.addEventListener('DOMContentLoaded', function () {
   max-width: 860px;
 }
 .adjust-page .adjust-title {
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: #0f172a;
 }
 .adjust-page .adjust-sku-badge {
@@ -587,8 +857,8 @@ document.addEventListener('DOMContentLoaded', function () {
 }
 .adjust-page .adjust-accent-bar {
   height: 4px;
-  background: #4f46e5;
-  transition: background-color 0.2s ease;
+  background: linear-gradient(90deg, #4f46e5, #0891b2);
+  transition: background 0.2s ease;
 }
 .adjust-page .ls-wide {
   letter-spacing: 0.04em;
@@ -637,6 +907,30 @@ document.addEventListener('DOMContentLoaded', function () {
   font-size: 0.72rem;
   color: #64748b;
   margin-top: 0.15rem;
+}
+
+/* Visual balance bar */
+.adjust-page .balance-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: visible;
+}
+.adjust-page .balance-fill {
+  height: 100%;
+  border-radius: 999px;
+  width: 0%;
+  transition: width 0.22s ease, background 0.22s ease;
+}
+.adjust-page .balance-reorder-pin {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 14px;
+  background: #0f172a;
+  border-radius: 2px;
+  transform: translateX(-1px);
+  box-shadow: 0 0 0 1px #ffffff;
 }
 
 /* Movement type selector cards */
@@ -723,14 +1017,25 @@ document.addEventListener('DOMContentLoaded', function () {
   line-height: 1.4;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.adjust-page .chip-btn:hover {
+.adjust-page .chip-btn:hover:not(:disabled) {
   background: #f1f5f9;
   border-color: #94a3b8;
   color: #0f172a;
 }
+.adjust-page .chip-btn.active {
+  background: linear-gradient(90deg, #4f46e5, #0891b2);
+  border-color: transparent;
+  color: #ffffff;
+}
 .adjust-page .chip-btn.chip-clear {
   color: #64748b;
   border-style: dashed;
+}
+
+.adjust-page .bg-violet-subtle {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border-color: #ddd6fe !important;
 }
 
 @media (max-width: 575.98px) {
